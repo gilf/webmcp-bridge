@@ -3,7 +3,7 @@ import { WebMcpBridge } from './webMCPBridge.js';
 export const agentBridge = new WebMcpBridge({
   namespace: 'acme_store',
   onConfirmRequired: async ({ toolName, description, input }) => {
-    // Next line can be replced with any confirmation dialog
+    // Next line can be replaced with any confirmation dialog
     return window.confirm(
       `AI Agent requests permission to run "${toolName}" (${description}) with:\n${JSON.stringify(input, null, 2)}`
     );

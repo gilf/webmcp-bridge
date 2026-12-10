@@ -1,3 +1,7 @@
+<div align="center">
+  <img src="https://github.com/gilf/prompt-chain/blob/main/images/prompt-chain-logo.png" alt="webmcp-bridge Logo" width="400" />
+</div>
+
 # @gilfink/webmcp-bridge
 
 A zero-dependency TypeScript ESM library for safely registering and executing browser **WebMCP** (`document.modelContext` / `navigator.modelContext`) tools with schema validation, risk-tiered Human-in-the-Loop (HITL) confirmation, `AbortSignal` lifecycle binding, and audit logging.

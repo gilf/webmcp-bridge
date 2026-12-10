@@ -1,6 +1,6 @@
 {
   "name": "@gilfink/webmcp-bridge",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "WebMCP bridge for registering and executing browser Model Context Protocol tools with HITL confirmation and audit logging.",
   "license": "MIT",
   "author": "Gil Fink",
