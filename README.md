@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="https://github.com/gilf/webmcp-bridge/blob/main/images/webmcp-bridge-logo.png" alt="webmcp-bridge Logo" width="400" />
+  <img src="https://github.com/gilf/webmcp-bridge/blob/main/images/webmcp-bridge-logo.png" alt="webmcp-bridge Logo" width="250" />
 </div>
 
 # @gilfink/webmcp-bridge
