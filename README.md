@@ -13,7 +13,8 @@ A zero-dependency TypeScript ESM library for safely registering and executing br
 - **Risk-tiered HITL confirmation** — Classifies tools as `'read'`, `'mutate_low'`, or `'mutate_high'`. High-risk tools are blocked unless a confirmation handler approves execution.
 - **Lifecycle & cancellation** — Automatically binds per-tool `AbortController`s, links optional external `AbortSignal`s (e.g. SPA route or component unmount), and combines them with per-call agent abort signals via `AbortSignal.any()`.
 - **Structured audit logging** — Emits timestamped audit events (`success`, `rejected`, `aborted`, `error`) with execution duration and resolved spec target.
-- **Built-in TypeScript types** — Ships `.d.ts` declarations including global `Document.modelContext` and `Navigator.modelContext` augmentations.
+- **Built-in TypeScript types** — Ships strict `.d.ts` declarations without mutating global `Document`/`Navigator` types (conflict-free with `@angular/core` and official WebMCP DOM types).
+- **Tiny framework adapters** — Optional subpath exports for React (`/react`), Angular (`/angular`), Vue (`/vue`), and Lit / Web Components (`/lit`), keeping the core zero-dependency.
 
 ## Installation
 
@@ -302,7 +303,134 @@ All types are exported from the package root (`@gilfink/webmcp-bridge`):
     signal: AbortSignal;
   }) => Promise<boolean>;
   ```
-- **`ModelContextAPI`**, **`NativeModelContextTool`**, **`NativeRegisterOptions`** — Native browser WebMCP surface interfaces. Importing this package also augments global `Document.modelContext` and `Navigator.modelContext`.
+- **`ModelContextAPI`**, **`NativeModelContextTool`**, **`NativeRegisterOptions`** — Native browser WebMCP surface interfaces.
+
+## Framework Adapters
+
+Optional, tree-shakable adapters are exposed as subpath exports with optional peer dependencies so the core library stays zero-dependency.
+
+| Framework | Import Path | Exports |
+| --- | --- | --- |
+| React `>=18` | `@gilfink/webmcp-bridge/react` | `WebMcpProvider`, `WebMcpContext`, `useWebMcpBridge`, `useWebMcpTool`, `useWebMcpTools` |
+| Angular `>=16` | `@gilfink/webmcp-bridge/angular` | `WEBMCP_BRIDGE`, `provideWebMcpBridge`, `injectWebMcpBridge`, `registerWebMcpTool`, `registerWebMcpTools` |
+| Vue `>=3.3` | `@gilfink/webmcp-bridge/vue` | `WEBMCP_BRIDGE_KEY`, `provideWebMcpBridge`, `useWebMcpBridge`, `useWebMcpTool`, `useWebMcpTools` |
+| Lit `>=2` / Web Components | `@gilfink/webmcp-bridge/lit` | `WebMcpController` |
+
+### React (`@gilfink/webmcp-bridge/react`)
+
+Automatically registers tools on mount, cleans up on unmount (StrictMode-safe), and keeps `execute` / `isAvailable` closures fresh without re-registering on every render:
+
+```tsx
+import { WebMcpBridge } from '@gilfink/webmcp-bridge';
+import { WebMcpProvider, useWebMcpTool } from '@gilfink/webmcp-bridge/react';
+
+const bridge = new WebMcpBridge({ namespace: 'acme_store' });
+
+export function App() {
+  return (
+    <WebMcpProvider bridge={bridge}>
+      <CartPanel />
+    </WebMcpProvider>
+  );
+}
+
+function CartPanel() {
+  useWebMcpTool({
+    name: 'get_cart',
+    description: 'Returns the current cart items.',
+    riskLevel: 'read',
+    inputSchema: { type: 'object', properties: {} },
+    execute: async () => ({ items: [] }),
+  });
+
+  return <div>Cart</div>;
+}
+```
+
+### Angular (`@gilfink/webmcp-bridge/angular`)
+
+Uses functional DI (`InjectionToken`, `inject`, `DestroyRef`) so it works in standalone apps, components, and NgModules with automatic cleanup on destroy:
+
+```ts
+import { Component } from '@angular/core';
+import {
+  provideWebMcpBridge,
+  registerWebMcpTool,
+} from '@gilfink/webmcp-bridge/angular';
+
+// In app.config.ts (or component providers):
+// providers: [provideWebMcpBridge({ namespace: 'acme_store' })]
+
+@Component({ selector: 'app-cart', template: '' })
+export class CartComponent {
+  constructor() {
+    registerWebMcpTool({
+      name: 'get_cart',
+      description: 'Returns the current cart items.',
+      riskLevel: 'read',
+      inputSchema: { type: 'object', properties: {} },
+      execute: async () => ({ items: [] }),
+    });
+  }
+}
+```
+
+### Vue (`@gilfink/webmcp-bridge/vue`)
+
+Provides composition helpers backed by `watchEffect` and `onScopeDispose`, supporting reactive `Ref` / getter definitions and an optional reactive `enabled` flag:
+
+```ts
+import { ref } from 'vue';
+import {
+  provideWebMcpBridge,
+  useWebMcpTool,
+} from '@gilfink/webmcp-bridge/vue';
+
+// In root component setup:
+provideWebMcpBridge({ namespace: 'acme_store' });
+
+// In any descendant component setup:
+const isSignedIn = ref(true);
+
+useWebMcpTool(
+  {
+    name: 'get_cart',
+    description: 'Returns the current cart items.',
+    riskLevel: 'read',
+    inputSchema: { type: 'object', properties: {} },
+    execute: async () => ({ items: [] }),
+  },
+  { enabled: isSignedIn }
+);
+```
+
+### Lit / Web Components (`@gilfink/webmcp-bridge/lit`)
+
+Implements Lit's `ReactiveController` (zero runtime dependency on `lit`)—automatically registers tools in `hostConnected()` and unregisters them in `hostDisconnected()`:
+
+```ts
+import { LitElement, html } from 'lit';
+import { WebMcpBridge } from '@gilfink/webmcp-bridge';
+import { WebMcpController } from '@gilfink/webmcp-bridge/lit';
+
+const bridge = new WebMcpBridge({ namespace: 'acme_store' });
+
+export class CartElement extends LitElement {
+  private readonly webMcp = new WebMcpController(this, bridge, [
+    {
+      name: 'get_cart',
+      description: 'Returns the current cart items.',
+      riskLevel: 'read',
+      inputSchema: { type: 'object', properties: {} },
+      execute: async () => ({ items: [] }),
+    },
+  ]);
+
+  override render() {
+    return html`<div>Cart</div>`;
+  }
+}
+```
 
 ## Guidance for Developers & AI Agents
 

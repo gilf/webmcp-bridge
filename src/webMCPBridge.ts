@@ -40,11 +40,17 @@ export class WebMcpBridge {
     api: ModelContextAPI | null;
     spec: 'document' | 'navigator' | 'fallback';
   } {
-    if (typeof document !== 'undefined' && document.modelContext) {
-      return { api: document.modelContext, spec: 'document' };
+    if (typeof document !== 'undefined') {
+      const docApi = (document as unknown as { modelContext?: ModelContextAPI }).modelContext;
+      if (docApi) {
+        return { api: docApi, spec: 'document' };
+      }
     }
-    if (typeof navigator !== 'undefined' && navigator.modelContext) {
-      return { api: navigator.modelContext, spec: 'navigator' };
+    if (typeof navigator !== 'undefined') {
+      const navApi = (navigator as unknown as { modelContext?: ModelContextAPI }).modelContext;
+      if (navApi) {
+        return { api: navApi, spec: 'navigator' };
+      }
     }
     return { api: null, spec: 'fallback' };
   }

@@ -63,12 +63,3 @@ export interface ModelContextAPI {
   ) => { unregister?: () => void } | void;
   unregisterTool?: (name: string) => void;
 }
-
-declare global {
-  interface Document {
-    modelContext?: ModelContextAPI;
-  }
-  interface Navigator {
-    modelContext?: ModelContextAPI;
-  }
-}

@@ -1,6 +1,6 @@
 {
   "name": "@gilfink/webmcp-bridge",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "WebMCP bridge for registering and executing browser Model Context Protocol tools with HITL confirmation and audit logging.",
   "license": "MIT",
   "author": "Gil Fink",
@@ -10,7 +10,12 @@
     "model-context",
     "ai",
     "agents",
-    "browser"
+    "browser",
+    "react",
+    "angular",
+    "vue",
+    "lit",
+    "web-components"
   ],
   "type": "module",
   "main": "./dist/index.js",
@@ -19,6 +24,22 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./react": {
+      "types": "./dist/adapters/react.d.ts",
+      "import": "./dist/adapters/react.js"
+    },
+    "./angular": {
+      "types": "./dist/adapters/angular.d.ts",
+      "import": "./dist/adapters/angular.js"
+    },
+    "./vue": {
+      "types": "./dist/adapters/vue.d.ts",
+      "import": "./dist/adapters/vue.js"
+    },
+    "./lit": {
+      "types": "./dist/adapters/lit.d.ts",
+      "import": "./dist/adapters/lit.js"
     }
   },
   "files": [
@@ -27,6 +48,26 @@
   "sideEffects": false,
   "publishConfig": {
     "access": "public"
+  },
+  "peerDependencies": {
+    "@angular/core": ">=16.0.0",
+    "lit": ">=2.0.0",
+    "react": ">=18.0.0",
+    "vue": ">=3.3.0"
+  },
+  "peerDependenciesMeta": {
+    "@angular/core": {
+      "optional": true
+    },
+    "lit": {
+      "optional": true
+    },
+    "react": {
+      "optional": true
+    },
+    "vue": {
+      "optional": true
+    }
   },
   "scripts": {
     "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
@@ -39,6 +80,12 @@
     "node": ">=20"
   },
   "devDependencies": {
-    "typescript": "^7.0.2"
+    "@angular/core": "^22.3.3",
+    "@types/react": "^19.3.3",
+    "lit": "^3.3.3",
+    "react": "^19.3.1",
+    "rxjs": "^7.8.2",
+    "typescript": "^7.0.2",
+    "vue": "^3.5.47"
   }
 }
