@@ -63,131 +63,142 @@ export class WebMcpBridge {
 
     const controller = new AbortController();
 
-    if (externalSignal) {
-      if (externalSignal.aborted) {
-        controller.abort(externalSignal.reason);
-        return () => {};
-      }
-      externalSignal.addEventListener(
-        'abort',
-        () => this.unregister(fullName),
-        { once: true }
-      );
+    if (externalSignal?.aborted) {
+      controller.abort(externalSignal.reason);
+      return () => {};
     }
 
     const { api, spec } = this.resolveContext();
 
-    if (!api) {
-      const cleanup = () => {
-        controller.abort('unregistered');
-        this.activeTools.delete(fullName);
-      };
-      this.activeTools.set(fullName, { controller, cleanup });
-      return cleanup;
-    }
+    const nativeHandle = api
+      ? api.registerTool(
+          {
+            name: fullName,
+            description: def.description,
+            inputSchema: {
+              ...def.inputSchema,
+              additionalProperties: false,
+            },
+            execute: async (
+              rawArgs: Record<string, unknown>,
+              client?: { signal?: AbortSignal }
+            ): Promise<AgentToolResult> => {
+              const start = performance.now();
 
-    const nativeHandle = api.registerTool(
-      {
-        name: fullName,
-        description: def.description,
-        inputSchema: {
-          ...def.inputSchema,
-          additionalProperties: false,
-        },
-        execute: async (
-          rawArgs: Record<string, unknown>,
-          client?: { signal?: AbortSignal }
-        ): Promise<AgentToolResult> => {
-          const start = performance.now();
+              const { signal: executionSignal, cleanup: cleanupSignals } = client?.signal
+                ? this.combineSignals([controller.signal, client.signal])
+                : { signal: controller.signal, cleanup: () => {} };
 
-          const executionSignal = client?.signal
-            ? AbortSignal.any([controller.signal, client.signal])
-            : controller.signal;
+              try {
+                if (executionSignal.aborted) {
+                  throw new DOMException('Tool execution aborted', 'AbortError');
+                }
 
-          try {
-            if (executionSignal.aborted) {
-              throw new DOMException('Tool execution aborted', 'AbortError');
-            }
+                if (def.isAvailable && !def.isAvailable()) {
+                  throw new Error(`Tool "${fullName}" is unavailable in the current app state.`);
+                }
 
-            if (def.isAvailable && !def.isAvailable()) {
-              throw new Error(`Tool "${fullName}" is unavailable in the current app state.`);
-            }
+                const validatedInput = this.validateAndSanitize<TInput>(rawArgs, def.inputSchema);
 
-            const validatedInput = this.validateAndSanitize<TInput>(rawArgs, def.inputSchema);
+                let confirmedByHuman = false;
+                if (def.riskLevel === 'mutate_high') {
+                  if (!this.onConfirmRequired) {
+                    throw new Error(`High-risk tool "${fullName}" blocked: no HITL handler configured.`);
+                  }
 
-            let confirmedByHuman = false;
-            if (def.riskLevel === 'mutate_high') {
-              if (!this.onConfirmRequired) {
-                throw new Error(`High-risk tool "${fullName}" blocked: no HITL handler configured.`);
-              }
+                  confirmedByHuman = await this.onConfirmRequired({
+                    toolName: fullName,
+                    description: def.description,
+                    input: validatedInput,
+                    signal: executionSignal,
+                  });
 
-              confirmedByHuman = await this.onConfirmRequired({
-                toolName: fullName,
-                description: def.description,
-                input: validatedInput,
-                signal: executionSignal,
-              });
+                  if (executionSignal.aborted) {
+                    throw new DOMException('Confirmation aborted', 'AbortError');
+                  }
 
-              if (executionSignal.aborted) {
-                throw new DOMException('Confirmation aborted', 'AbortError');
-              }
+                  if (!confirmedByHuman) {
+                    this.log(fullName, spec, def.riskLevel, 'rejected', start);
+                    return {
+                      isError: true,
+                      content: [{ type: 'text', text: 'Action declined by the user.' }],
+                    };
+                  }
+                }
 
-              if (!confirmedByHuman) {
-                this.log(fullName, spec, def.riskLevel, 'rejected', start);
+                const output = await def.execute(validatedInput, {
+                  signal: executionSignal,
+                  confirmedByHuman,
+                });
+
+                this.log(fullName, spec, def.riskLevel, 'success', start);
+
+                const text =
+                  typeof output === 'string'
+                    ? output
+                    : output === undefined
+                      ? ''
+                      : (JSON.stringify(output) ?? '');
+                const structuredContent =
+                  typeof output === 'object' && output !== null && !Array.isArray(output)
+                    ? (output as Record<string, unknown>)
+                    : undefined;
+
+                return {
+                  content: [{ type: 'text', text }],
+                  structuredContent,
+                };
+              } catch (err) {
+                const isAbort = err instanceof DOMException && err.name === 'AbortError';
+                this.log(fullName, spec, def.riskLevel, isAbort ? 'aborted' : 'error', start);
+
+                const message = err instanceof Error ? err.message : 'Unknown execution error';
                 return {
                   isError: true,
-                  content: [{ type: 'text', text: 'Action declined by the user.' }],
+                  content: [{ type: 'text', text: message }],
                 };
+              } finally {
+                cleanupSignals();
               }
-            }
+            },
+          },
+          { signal: controller.signal }
+        )
+      : undefined;
 
-            const output = await def.execute(validatedInput, {
-              signal: executionSignal,
-              confirmedByHuman,
-            });
-
-            this.log(fullName, spec, def.riskLevel, 'success', start);
-
-            return {
-              content: [
-                {
-                  type: 'text',
-                  text: typeof output === 'string' ? output : JSON.stringify(output),
-                },
-              ],
-              structuredContent:
-                typeof output === 'object' && output !== null
-                  ? (output as Record<string, unknown>)
-                  : undefined,
-            };
-          } catch (err) {
-            const isAbort = err instanceof DOMException && err.name === 'AbortError';
-            this.log(fullName, spec, def.riskLevel, isAbort ? 'aborted' : 'error', start);
-
-            const message = err instanceof Error ? err.message : 'Unknown execution error';
-            return {
-              isError: true,
-              content: [{ type: 'text', text: message }],
-            };
-          }
-        },
-      },
-      { signal: controller.signal }
-    );
+    let cleanedUp = false;
+    const onExternalAbort = () => cleanup();
 
     const cleanup = () => {
+      if (cleanedUp) {
+        return;
+      }
+      cleanedUp = true;
+      externalSignal?.removeEventListener('abort', onExternalAbort);
+
       if (!controller.signal.aborted) {
         controller.abort('unregistered');
       }
       if (nativeHandle && typeof nativeHandle.unregister === 'function') {
         nativeHandle.unregister();
-      } else if (typeof api.unregisterTool === 'function') {
+      } else if (api && typeof api.unregisterTool === 'function') {
         api.unregisterTool(fullName);
       }
-      this.activeTools.delete(fullName);
+      if (this.activeTools.get(fullName)?.cleanup === cleanup) {
+        this.activeTools.delete(fullName);
+      }
     };
 
     this.activeTools.set(fullName, { controller, cleanup });
+
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        cleanup();
+        return () => {};
+      }
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+
     return cleanup;
   }
 
@@ -201,7 +212,51 @@ export class WebMcpBridge {
     }
   }
 
-  private validateAndSanitize<T>(args: Record<string, unknown>, schema: JSONSchema): T {
+  private combineSignals(signals: AbortSignal[]): {
+    signal: AbortSignal;
+    cleanup: () => void;
+  } {
+    if (typeof AbortSignal.any === 'function') {
+      return { signal: AbortSignal.any(signals), cleanup: () => {} };
+    }
+
+    const combined = new AbortController();
+    for (const sig of signals) {
+      if (sig.aborted) {
+        combined.abort(sig.reason);
+        return { signal: combined.signal, cleanup: () => {} };
+      }
+    }
+
+    const listeners: Array<{ sig: AbortSignal; handler: () => void }> = [];
+    const cleanup = () => {
+      for (const { sig, handler } of listeners) {
+        sig.removeEventListener('abort', handler);
+      }
+      listeners.length = 0;
+    };
+
+    for (const sig of signals) {
+      const handler = () => {
+        cleanup();
+        combined.abort(sig.reason);
+      };
+      listeners.push({ sig, handler });
+      sig.addEventListener('abort', handler, { once: true });
+    }
+
+    return { signal: combined.signal, cleanup };
+  }
+
+  private validateAndSanitize<T>(rawArgs: unknown, schema: JSONSchema): T {
+    if (
+      rawArgs !== undefined &&
+      (typeof rawArgs !== 'object' || rawArgs === null || Array.isArray(rawArgs))
+    ) {
+      throw new Error('Invalid arguments: expected an object');
+    }
+
+    const args = (rawArgs ?? {}) as Record<string, unknown>;
     const sanitized: Record<string, unknown> = {};
 
     for (const reqKey of schema.required ?? []) {
@@ -213,10 +268,16 @@ export class WebMcpBridge {
     for (const [key, propSchema] of Object.entries(schema.properties)) {
       if (args[key] !== undefined) {
         const val = args[key];
-        const actualType = Array.isArray(val) ? 'array' : typeof val;
+        const actualType =
+          val === null ? 'null' : Array.isArray(val) ? 'array' : typeof val;
         if (actualType !== propSchema.type) {
           throw new Error(
             `Invalid type for "${key}": expected ${propSchema.type}, got ${actualType}`
+          );
+        }
+        if (propSchema.type === 'number' && !Number.isFinite(val)) {
+          throw new Error(
+            `Invalid number for "${key}": value must be a finite number`
           );
         }
         if (propSchema.enum && !propSchema.enum.includes(String(val))) {
