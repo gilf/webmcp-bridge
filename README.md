@@ -8,11 +8,15 @@ A zero-dependency TypeScript ESM library for safely registering and executing br
 
 ## Features
 
-- **Spec-resilient context resolution** — Prefers the standard `document.modelContext` surface, falls back to the earlier `navigator.modelContext` draft, and degrades gracefully when WebMCP is unavailable (e.g. SSR or unsupported browsers).
-- **Schema validation & input sanitization** — Enforces required fields, primitive/array/object runtime types, `enum` allow-lists, and strips undeclared properties (`additionalProperties: false`).
-- **Risk-tiered HITL confirmation** — Classifies tools as `'read'`, `'mutate_low'`, or `'mutate_high'`. High-risk tools are blocked unless a confirmation handler approves execution.
-- **Lifecycle & cancellation** — Automatically binds per-tool `AbortController`s, links optional external `AbortSignal`s (e.g. SPA route or component unmount), and combines them with per-call agent abort signals via `AbortSignal.any()`.
+- **Spec-resilient context resolution** — Prefers the standard `document.modelContext` surface, falls back to the earlier `navigator.modelContext` draft, accepts an injected `modelContext`, and degrades gracefully when WebMCP is unavailable (e.g. SSR or unsupported browsers).
+- **Recursive JSON Schema validation & sanitization** — Enforces required fields, `string`/`number`/`integer`/`boolean`/`array`/`object` types, `enum`, `default` values, `minLength`/`maxLength`/`pattern`, `minimum`/`maximum`, `minItems`/`maxItems`, array `items`, nested `properties`, and strips undeclared keys (`additionalProperties: false` by default).
+- **Risk-tiered HITL confirmation & WebMCP annotations** — Classifies tools as `'read'`, `'mutate_low'`, or `'mutate_high'`, blocks high-risk tools without confirmation, and auto-derives native MCP/WebMCP tool annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `consequentialHint`).
+- **Concurrency control** — Per-bridge or per-tool `'parallel'`, `'serial'`, `'drop'`, and `'abort-previous'` policies to prevent duplicate mutations or race conditions.
+- **Composable middleware (`bridge.use()`)** — Koa-style middleware around tool execution for PII redaction, caching, RBAC checks, or telemetry.
+- **Batch registration, introspection & change events** — `registerMany()`, `listTools()`, `getTool()`, `has()`, and `onToolsChange()`.
+- **Lifecycle & cancellation** — Automatically binds per-tool `AbortController`s, links optional external `AbortSignal`s, and combines signals via `AbortSignal.any()` (with automatic fallback for older browsers).
 - **Structured audit logging** — Emits timestamped audit events (`success`, `rejected`, `aborted`, `error`) with execution duration and resolved spec target.
+- **Built-in testing & mock harness** — `@gilfink/webmcp-bridge/testing` (`createTestBridge`, `createMockModelContext`) for isolated unit and integration testing without a WebMCP browser.
 - **Built-in TypeScript types** — Ships strict `.d.ts` declarations without mutating global `Document`/`Navigator` types (conflict-free with `@angular/core` and official WebMCP DOM types).
 - **Tiny framework adapters** — Optional subpath exports for React (`/react`), Angular (`/angular`), Vue (`/vue`), and Lit / Web Components (`/lit`), keeping the core zero-dependency.
 
@@ -157,9 +161,10 @@ When a browser AI agent invokes a registered tool, `WebMcpBridge` runs the follo
    - If the user declines (`false`), logs `status: 'rejected'` and returns `{ isError: true, content: [{ type: 'text', text: 'Action declined by the user.' }] }`.
 5. **Execution & result wrapping** — Calls `def.execute(validatedInput, { signal, confirmedByHuman })`.
    - String return values become `content: [{ type: 'text', text: output }]`.
-   - Non-null object return values are JSON-serialized into `content[0].text` **and** attached as `structuredContent`.
+   - Non-null plain object return values are JSON-serialized into `content[0].text` **and** attached as `structuredContent`.
+   - Pre-formatted `AgentToolResult` return values (including multi-part `text`, `image`, or `resource` content blocks) are passed through directly without double-wrapping.
    - Any thrown error (including `AbortError`) is caught and returned as `{ isError: true, content: [{ type: 'text', text: message }] }` rather than rejecting unhandled.
-6. **Audit logging** — Invokes `onAuditLog` with the tool name, resolved spec, risk level, outcome status, and elapsed duration in milliseconds.
+6. **Middleware & audit logging** — Registered `bridge.use(...)` middleware wraps `execute()` and result formatting; `onAuditLog` records every outcome with timing metadata.
 
 ## API Reference
 
@@ -176,6 +181,10 @@ Creates a new bridge instance.
 | `namespace` | `string` (optional) | Prefix added to every registered tool name as `${namespace}_${def.name}`. |
 | `onConfirmRequired` | `HitlConfirmationHandler` (optional) | Async callback invoked before executing any tool with `riskLevel: 'mutate_high'`. Must resolve to `true` to allow execution or `false` to reject. |
 | `onAuditLog` | `(entry: AuditLogEntry) => void` (optional) | Receives an audit record after every tool invocation completes, is rejected, aborts, or errors. |
+| `onToolsChange` | `ToolsChangeListener` (optional) | Subscribes to `'registered'` and `'unregistered'` tool lifecycle events. |
+| `concurrency` | `'parallel' \| 'serial' \| 'drop' \| 'abort-previous'` (optional) | Default concurrency policy for all tools on this bridge (default: `'parallel'`). |
+| `middleware` | `ToolMiddleware[]` (optional) | Initial middleware chain wrapping tool execution and result formatting. |
+| `modelContext` | `ModelContextAPI` (optional) | Explicit WebMCP surface (e.g. a mock context) to use instead of global `document`/`navigator`. |
 
 `AuditLogEntry` shape:
 
@@ -183,8 +192,8 @@ Creates a new bridge instance.
 {
   timestamp: string; // ISO-8601 timestamp
   tool: string;      // Full (namespaced) tool name
-  targetSpec: 'document' | 'navigator' | 'fallback';
-  riskLevel: string; // 'read' | 'mutate_low' | 'mutate_high'
+  targetSpec: 'document' | 'navigator' | 'fallback' | 'custom';
+  riskLevel: 'read' | 'mutate_low' | 'mutate_high';
   status: 'success' | 'rejected' | 'aborted' | 'error';
   durationMs: number;
 }
@@ -195,14 +204,15 @@ Creates a new bridge instance.
 ```ts
 resolveContext(): {
   api: ModelContextAPI | null;
-  spec: 'document' | 'navigator' | 'fallback';
+  spec: 'document' | 'navigator' | 'fallback' | 'custom';
 }
 ```
 
 Detects the active browser WebMCP surface in priority order:
-1. `document.modelContext` (`spec: 'document'`)
-2. `navigator.modelContext` (`spec: 'navigator'`)
-3. Neither available (`api: null`, `spec: 'fallback'`)
+1. `options.modelContext` (`spec: 'custom'`)
+2. `document.modelContext` (`spec: 'document'`)
+3. `navigator.modelContext` (`spec: 'navigator'`)
+4. Neither available (`api: null`, `spec: 'fallback'`)
 
 #### `bridge.isSupported()`
 
@@ -210,7 +220,7 @@ Detects the active browser WebMCP surface in priority order:
 isSupported(): boolean
 ```
 
-Returns `true` if either `document.modelContext` or `navigator.modelContext` is available in the current environment.
+Returns `true` if a WebMCP surface (`modelContext`, `document.modelContext`, or `navigator.modelContext`) is available.
 
 #### `bridge.register<TInput>(def, externalSignal?)`
 
@@ -226,15 +236,56 @@ Registers a tool on the active WebMCP surface and returns a `cleanup` function t
 - Re-registering an existing tool name automatically unregisters the previous registration first.
 - If `externalSignal` is already aborted, registration is skipped and a no-op cleanup function is returned.
 - If WebMCP is unsupported (`fallback`), the tool is tracked locally without throwing and the returned cleanup removes it cleanly.
-- Automatically sets `additionalProperties: false` on the schema passed to the native `registerTool` call.
+- Defaults `additionalProperties` to `false` on the schema passed to `registerTool`.
+- Auto-derives native `annotations` from `riskLevel` (`read` → `readOnlyHint: true, destructiveHint: false, idempotentHint: true`; `mutate_low` → `readOnlyHint: false, destructiveHint: false`; `mutate_high` → `readOnlyHint: false, destructiveHint: true, consequentialHint: true`) merged with any explicit `def.annotations`.
 
-#### `bridge.unregister(fullName)`
+#### `bridge.registerMany(defs, externalSignal?)`
 
 ```ts
-unregister(fullName: string): void
+registerMany(
+  defs: ReadonlyArray<AnyAgentToolDefinition>,
+  externalSignal?: AbortSignal
+): () => void
 ```
 
-Unregisters a single active tool by its **full name** (including `${namespace}_` if a `namespace` was configured) and aborts its internal `AbortController`.
+Registers multiple tools at once (optionally sharing a single `externalSignal`) and returns one combined cleanup function.
+
+#### `bridge.use(middleware)`
+
+```ts
+use(middleware: ToolMiddleware): () => void
+```
+
+Adds a composable middleware around tool execution and result formatting, returning an unsubscribe function:
+
+```ts
+const removeRedactor = bridge.use(async (ctx, next) => {
+  const result = await next();
+  return {
+    ...result,
+    content: result.content.map((block) =>
+      block.type === 'text'
+        ? { ...block, text: block.text.replace(/\b\d{16}\b/g, '[REDACTED]') }
+        : block
+    ),
+  };
+});
+```
+
+#### Introspection & Events
+
+- **`bridge.listTools(): RegisteredToolInfo[]`** — Returns snapshots of all currently registered tools (with live `available` status, resolved `annotations`, and `concurrency`).
+- **`bridge.getTool(name: string): RegisteredToolInfo | undefined`** — Looks up a registered tool by either its full namespaced name or its unprefixed name.
+- **`bridge.has(name: string): boolean`** — Returns `true` if the tool is registered (accepts full or unprefixed name).
+- **`bridge.onToolsChange(listener: ToolsChangeListener): () => void`** — Subscribes to `{ type: 'registered' | 'unregistered', toolName, tools }` events and returns an unsubscribe function.
+
+#### `bridge.unregister(name)`
+
+```ts
+unregister(name: string): void
+```
+
+Unregisters a single active tool by either its full namespaced name or its unprefixed name and aborts its internal `AbortController`.
 
 #### `bridge.destroy()`
 
@@ -246,63 +297,71 @@ Unregisters and aborts all active tools managed by this bridge instance.
 
 ---
 
+### Concurrency Control
+
+Set `concurrency` globally in `new WebMcpBridge({ concurrency })` or per tool on `AgentToolDefinition.concurrency`:
+
+| Mode | Behavior |
+| --- | --- |
+| `'parallel'` *(default)* | Concurrent invocations run simultaneously. |
+| `'serial'` | Queues overlapping invocations FIFO per tool; queued calls still abort immediately if their signal fires before their turn. |
+| `'drop'` | Immediately returns an error result if an invocation for the same tool is already in flight (ideal for preventing double-submit mutations). |
+| `'abort-previous'` | Aborts the previous in-flight invocation's `AbortSignal` and starts the new invocation (ideal for search/read tools). |
+
+---
+
+### Testing & Mock Harness (`@gilfink/webmcp-bridge/testing`)
+
+Test registered tools, schema validation, HITL flows, middleware, and abort behavior in Vitest/Jest/Node without needing a WebMCP-enabled browser:
+
+```ts
+import { createTestBridge } from '@gilfink/webmcp-bridge/testing';
+
+const { bridge, invoke, auditLogs, confirmations, cleanup } = createTestBridge({
+  namespace: 'acme_store',
+  autoConfirm: true,
+});
+
+bridge.register({
+  name: 'checkout_cart',
+  description: 'Places the order.',
+  riskLevel: 'mutate_high',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      shippingMethod: { type: 'string', enum: ['standard', 'express'] },
+    },
+    required: ['shippingMethod'],
+  },
+  execute: async ({ shippingMethod }) => ({ orderId: 'ord_123', shippingMethod }),
+});
+
+const result = await invoke('checkout_cart', { shippingMethod: 'express' });
+// result.structuredContent -> { orderId: 'ord_123', shippingMethod: 'express' }
+// confirmations.length -> 1
+// auditLogs[0].status -> 'success'
+
+cleanup();
+```
+
+You can also use `createMockModelContext()` directly (including `mock.install('document' | 'navigator')` to simulate global browser installation and restore globals on teardown).
+
+---
+
 ### Exported Types
 
-All types are exported from the package root (`@gilfink/webmcp-bridge`):
+All types (plus `validateAndSanitize`) are exported from the package root (`@gilfink/webmcp-bridge`):
 
-- **`BridgeOptions`** — Configuration object for `new WebMcpBridge(options)`.
+- **`BridgeOptions`**, **`AuditLogEntry`**, **`TargetSpec`**, **`ConcurrencyMode`**
 - **`ToolRiskLevel`** — `'read' | 'mutate_low' | 'mutate_high'`.
-- **`JSONSchema`** — Object schema describing tool input parameters:
-  ```ts
-  export interface JSONSchema {
-    type: 'object';
-    properties: Record<
-      string,
-      {
-        type: 'string' | 'number' | 'boolean' | 'array' | 'object';
-        description?: string;
-        enum?: string[];
-      }
-    >;
-    required?: string[];
-    additionalProperties?: boolean;
-  }
-  ```
-- **`AgentToolDefinition<TInput = Record<string, unknown>>`** — Tool specification passed to `bridge.register()`:
-  ```ts
-  export interface AgentToolDefinition<TInput = Record<string, unknown>> {
-    name: string;
-    description: string;
-    inputSchema: JSONSchema;
-    riskLevel: ToolRiskLevel;
-    isAvailable?: () => boolean;
-    execute: (input: TInput, context: ToolExecutionContext) => Promise<unknown>;
-  }
-  ```
-- **`ToolExecutionContext`** — Second argument passed to `def.execute(input, context)`:
-  ```ts
-  export interface ToolExecutionContext {
-    signal: AbortSignal;
-    confirmedByHuman: boolean;
-  }
-  ```
-- **`AgentToolResult`** — Standard MCP-style tool response returned to the browser agent:
-  ```ts
-  export interface AgentToolResult {
-    content: Array<{ type: 'text'; text: string }>;
-    isError?: boolean;
-    structuredContent?: Record<string, unknown>;
-  }
-  ```
-- **`HitlConfirmationHandler`** — Confirmation callback signature:
-  ```ts
-  export type HitlConfirmationHandler = (request: {
-    toolName: string;
-    description: string;
-    input: Record<string, unknown>;
-    signal: AbortSignal;
-  }) => Promise<boolean>;
-  ```
+- **`JSONSchema`** & **`JSONSchemaProperty`** — Recursive object/array/primitive schema with `type` (`'string' | 'number' | 'integer' | 'boolean' | 'array' | 'object'`), `description`, `enum`, `default`, `minLength`, `maxLength`, `pattern`, `minimum`, `maximum`, `items`, `minItems`, `maxItems`, `properties`, `required`, and `additionalProperties`.
+- **`ToolAnnotations`** — `{ readOnlyHint?, destructiveHint?, idempotentHint?, openWorldHint?, consequentialHint? }`.
+- **`AgentToolDefinition<TInput>`** & **`AnyAgentToolDefinition`** — Tool specification passed to `register()` / `registerMany()`.
+- **`ToolExecutionContext`** — `{ signal: AbortSignal; confirmedByHuman: boolean }`.
+- **`AgentToolResult`** & **`AgentToolContentBlock`** — Standard MCP-style tool response supporting `text`, `image`, and `resource` content blocks, `isError`, and `structuredContent`.
+- **`HitlConfirmationHandler`** & **`HitlConfirmationRequest`** — Confirmation callback signature and payload.
+- **`ToolMiddleware`** & **`ToolMiddlewareContext`** — Middleware types for `bridge.use()`.
+- **`RegisteredToolInfo`**, **`ToolsChangeEvent`**, **`ToolsChangeListener`** — Introspection and change-event types.
 - **`ModelContextAPI`**, **`NativeModelContextTool`**, **`NativeRegisterOptions`** — Native browser WebMCP surface interfaces.
 
 ## Framework Adapters
@@ -436,12 +495,12 @@ export class CartElement extends LitElement {
 
 Keep these rules in mind when integrating or generating code for `@gilfink/webmcp-bridge`:
 
-- **Always use the returned cleanup function (or pass an `AbortSignal`)** when registering tools inside UI components or routes to prevent stale handlers or memory leaks.
-- **Namespace-aware `unregister()`**: If `new WebMcpBridge({ namespace: 'app' })` is used, tool `'get_user'` is registered as `'app_get_user'`. Prefer calling the cleanup function returned by `register()` rather than hardcoding the prefixed string.
+- **Always use the returned cleanup function (or pass an `AbortSignal`)** when registering tools inside UI components or routes to prevent stale handlers or memory leaks. Use `registerMany()` when mounting multiple tools together.
+- **Namespace-aware lookup & `unregister()`**: `getTool()`, `has()`, and `unregister()` accept either the unprefixed name (`'get_user'`) or full namespaced name (`'app_get_user'`), though calling the cleanup callback returned by `register()` is still preferred.
 - **Always configure `onConfirmRequired` for `'mutate_high'` tools**: High-risk tools (payments, deletions, irreversible state changes) fail closed with an error if no HITL handler is supplied.
-- **Declare every expected input property in `inputSchema.properties`**: Undeclared keys are stripped during sanitization before `execute` runs.
-- **Flat property validation**: Built-in validation checks top-level properties (`required`, `type`, and `enum` compared against `String(val)`). Perform deeper nested validation inside `execute` if your tool accepts nested objects or typed arrays.
-- **Propagate `context.signal`**: Inside `execute(input, { signal })`, pass `signal` to `fetch()` or cancellable async operations so agent-initiated or unmount-initiated cancellations abort in-flight work cleanly.
+- **Declare every expected input property in `inputSchema.properties`**: Undeclared keys (including inside nested objects with `properties`) are stripped during sanitization unless `additionalProperties: true` is set.
+- **Guard stateful mutations with `concurrency`**: Use `concurrency: 'drop'` or `'serial'` on checkout/payment/write tools to prevent duplicate concurrent executions from an agent.
+- **Propagate `context.signal`**: Inside `execute(input, { signal })`, pass `signal` to `fetch()` or cancellable async operations so agent-initiated, `'abort-previous'`, or unmount-initiated cancellations abort in-flight work cleanly.
 - **Use `isAvailable()` for state/auth gating**: Return `false` when the tool should not run in the current route, auth state, or application state.
 
 ## Development & Publishing
