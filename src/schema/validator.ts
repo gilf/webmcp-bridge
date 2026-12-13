@@ -1,4 +1,6 @@
-import type { JSONSchema, JSONSchemaProperty } from './types.js';
+import type { JSONSchema, JSONSchemaProperty } from '../types/index.js';
+
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 function cloneDefault(value: unknown): unknown {
   if (value === null || typeof value !== 'object') {
@@ -17,6 +19,16 @@ function getRuntimeType(val: unknown): string {
     return 'array';
   }
   return typeof val;
+}
+
+function copySafeObject(obj: Record<string, unknown>): Record<string, unknown> {
+  const safe: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(obj)) {
+    if (!FORBIDDEN_KEYS.has(key)) {
+      safe[key] = value;
+    }
+  }
+  return safe;
 }
 
 function validateValue(val: unknown, schema: JSONSchemaProperty, path: string): unknown {
@@ -53,7 +65,14 @@ function validateValue(val: unknown, schema: JSONSchemaProperty, path: string): 
       );
     }
     if (schema.pattern !== undefined) {
-      const regex = new RegExp(schema.pattern);
+      let regex: RegExp;
+      try {
+        regex = new RegExp(schema.pattern);
+      } catch {
+        throw new Error(
+          `Invalid schema pattern for "${path}": "${schema.pattern}" is not a valid regular expression`
+        );
+      }
       if (!regex.test(str)) {
         throw new Error(
           `Invalid value for "${path}": must match pattern ${schema.pattern}`
@@ -96,7 +115,7 @@ function validateValue(val: unknown, schema: JSONSchemaProperty, path: string): 
   if (schema.type === 'object') {
     const obj = val as Record<string, unknown>;
     if (!schema.properties) {
-      return { ...obj };
+      return copySafeObject(obj);
     }
     return validateObject(
       obj,
@@ -113,7 +132,7 @@ function validateValue(val: unknown, schema: JSONSchemaProperty, path: string): 
 function validateObject(
   input: Record<string, unknown>,
   properties: Record<string, JSONSchemaProperty>,
-  required: string[] | undefined,
+  required: readonly string[] | undefined,
   allowAdditional: boolean,
   parentPath: string
 ): Record<string, unknown> {
@@ -121,7 +140,10 @@ function validateObject(
   const formatPath = (key: string) => (parentPath ? `${parentPath}.${key}` : key);
 
   for (const [key, propSchema] of Object.entries(properties)) {
-    const rawVal = input[key];
+    if (FORBIDDEN_KEYS.has(key)) {
+      continue;
+    }
+    const rawVal = Object.prototype.hasOwnProperty.call(input, key) ? input[key] : undefined;
     if (rawVal === undefined) {
       if (propSchema.default !== undefined) {
         sanitized[key] = validateValue(
@@ -138,14 +160,20 @@ function validateObject(
 
   if (allowAdditional) {
     for (const [key, val] of Object.entries(input)) {
-      if (!Object.prototype.hasOwnProperty.call(properties, key) && val !== undefined) {
+      if (
+        !FORBIDDEN_KEYS.has(key) &&
+        !Object.prototype.hasOwnProperty.call(properties, key) &&
+        val !== undefined
+      ) {
         sanitized[key] = val;
       }
     }
   }
 
   for (const reqKey of required ?? []) {
-    const val = sanitized[reqKey] !== undefined ? sanitized[reqKey] : input[reqKey];
+    const val = Object.prototype.hasOwnProperty.call(sanitized, reqKey)
+      ? sanitized[reqKey]
+      : undefined;
     if (val === undefined || val === null) {
       throw new Error(`Missing required parameter: "${formatPath(reqKey)}"`);
     }
@@ -165,7 +193,7 @@ export function validateAndSanitize<T>(rawArgs: unknown, schema: JSONSchema): T 
   const args = (rawArgs ?? {}) as Record<string, unknown>;
   return validateObject(
     args,
-    schema.properties,
+    schema.properties ?? {},
     schema.required,
     schema.additionalProperties === true,
     ''

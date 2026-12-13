@@ -6,11 +6,10 @@ import {
   useRef,
   type ReactNode,
 } from 'react';
-import type { AgentToolDefinition } from '../types.js';
-import type { WebMcpBridge } from '../webMCPBridge.js';
+import type { AgentToolDefinition, AnyAgentToolDefinition } from '../types/index.js';
+import type { WebMcpBridge } from '../core/bridge.js';
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-export type AnyAgentToolDefinition = AgentToolDefinition<any>;
+export type { AnyAgentToolDefinition };
 
 export interface WebMcpProviderProps {
   bridge: WebMcpBridge;
@@ -55,7 +54,17 @@ export function useWebMcpTool<TInput extends Record<string, unknown> = Record<st
     latestRef.current = def;
   });
 
-  const schemaKey = JSON.stringify(def.inputSchema);
+  const metadataKey = JSON.stringify([
+    def.name,
+    def.description,
+    def.riskLevel,
+    def.inputSchema,
+    def.annotations ?? null,
+    def.concurrency ?? null,
+    def.timeoutMs ?? null,
+    def.rateLimit ?? null,
+  ]);
+  const validator = def.validator;
 
   useEffect(() => {
     if (!enabled) {
@@ -69,13 +78,18 @@ export function useWebMcpTool<TInput extends Record<string, unknown> = Record<st
         description: current.description,
         inputSchema: current.inputSchema,
         riskLevel: current.riskLevel,
+        annotations: current.annotations,
+        concurrency: current.concurrency,
+        timeoutMs: current.timeoutMs,
+        rateLimit: current.rateLimit,
+        validator: current.validator,
         isAvailable: () =>
           latestRef.current.isAvailable ? latestRef.current.isAvailable() : true,
         execute: (input, context) => latestRef.current.execute(input, context),
       },
       signal
     );
-  }, [bridge, enabled, signal, def.name, def.description, def.riskLevel, schemaKey]);
+  }, [bridge, enabled, signal, metadataKey, validator]);
 }
 
 export function useWebMcpTools(
@@ -92,7 +106,16 @@ export function useWebMcpTools(
   });
 
   const metadataKey = JSON.stringify(
-    defs.map((d) => [d.name, d.description, d.riskLevel, d.inputSchema])
+    defs.map((d) => [
+      d.name,
+      d.description,
+      d.riskLevel,
+      d.inputSchema,
+      d.annotations ?? null,
+      d.concurrency ?? null,
+      d.timeoutMs ?? null,
+      d.rateLimit ?? null,
+    ])
   );
 
   useEffect(() => {
@@ -101,33 +124,29 @@ export function useWebMcpTools(
     }
 
     const currentDefs = latestDefsRef.current;
-    const cleanups = currentDefs.map((def, index) =>
-      bridge.register(
-        {
-          name: def.name,
-          description: def.description,
-          inputSchema: def.inputSchema,
-          riskLevel: def.riskLevel,
-          isAvailable: () => {
-            const latest = latestDefsRef.current[index];
-            return latest?.isAvailable ? latest.isAvailable() : true;
-          },
-          execute: (input, context) => {
-            const latest = latestDefsRef.current[index];
-            if (!latest) {
-              throw new Error(`Tool "${def.name}" is no longer registered.`);
-            }
-            return latest.execute(input, context);
-          },
-        },
-        signal
-      )
-    );
+    const wrappedDefs: AnyAgentToolDefinition[] = currentDefs.map((def, index) => ({
+      name: def.name,
+      description: def.description,
+      inputSchema: def.inputSchema,
+      riskLevel: def.riskLevel,
+      annotations: def.annotations,
+      concurrency: def.concurrency,
+      timeoutMs: def.timeoutMs,
+      rateLimit: def.rateLimit,
+      validator: def.validator,
+      isAvailable: () => {
+        const latest = latestDefsRef.current[index];
+        return latest?.isAvailable ? latest.isAvailable() : true;
+      },
+      execute: (input, context) => {
+        const latest = latestDefsRef.current[index];
+        if (!latest) {
+          throw new Error(`Tool "${def.name}" is no longer registered.`);
+        }
+        return latest.execute(input, context);
+      },
+    }));
 
-    return () => {
-      for (const cleanup of cleanups) {
-        cleanup();
-      }
-    };
+    return bridge.registerMany(wrappedDefs, signal);
   }, [bridge, enabled, signal, metadataKey]);
 }

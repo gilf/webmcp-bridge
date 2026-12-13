@@ -9,13 +9,13 @@ A zero-dependency TypeScript ESM library for safely registering and executing br
 ## Features
 
 - **Spec-resilient context resolution** — Prefers the standard `document.modelContext` surface, falls back to the earlier `navigator.modelContext` draft, accepts an injected `modelContext`, and degrades gracefully when WebMCP is unavailable (e.g. SSR or unsupported browsers).
-- **Recursive JSON Schema validation & sanitization** — Enforces required fields, `string`/`number`/`integer`/`boolean`/`array`/`object` types, `enum`, `default` values, `minLength`/`maxLength`/`pattern`, `minimum`/`maximum`, `minItems`/`maxItems`, array `items`, nested `properties`, and strips undeclared keys (`additionalProperties: false` by default).
-- **Risk-tiered HITL confirmation & WebMCP annotations** — Classifies tools as `'read'`, `'mutate_low'`, or `'mutate_high'`, blocks high-risk tools without confirmation, and auto-derives native MCP/WebMCP tool annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `consequentialHint`).
-- **Concurrency control** — Per-bridge or per-tool `'parallel'`, `'serial'`, `'drop'`, and `'abort-previous'` policies to prevent duplicate mutations or race conditions.
-- **Composable middleware (`bridge.use()`)** — Koa-style middleware around tool execution for PII redaction, caching, RBAC checks, or telemetry.
+- **Recursive JSON Schema validation, `defineTool()`, & Standard Schema v1** — Enforces required fields, `string`/`number`/`integer`/`boolean`/`array`/`object` types, `enum`, `default` values, string/number/array constraints, nested `properties`, and strips undeclared/prototype-pollution keys. Includes `defineTool()` for automatic TypeScript input inference and optional Standard Schema v1 validators (Zod, Valibot, ArkType).
+- **Configurable HITL policies & WebMCP annotations** — Classifies tools as `'read'`, `'mutate_low'`, or `'mutate_high'`, supports configurable `confirmPolicy` + `createSessionConfirmHandler()`, and auto-derives native MCP/WebMCP tool annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `consequentialHint`).
+- **Concurrency, timeouts & rate limiting** — Per-bridge or per-tool `'parallel'`, `'serial'`, `'drop'`, and `'abort-previous'` policies, `timeoutMs` execution deadlines, and sliding-window `rateLimit` guards.
+- **Scoped bridges & composable middleware** — `bridge.scope()` for feature-isolated sub-namespaces and teardown, plus Koa-style `bridge.use()` middleware for PII redaction, caching, RBAC, or telemetry.
 - **Batch registration, introspection & change events** — `registerMany()`, `listTools()`, `getTool()`, `has()`, and `onToolsChange()`.
 - **Lifecycle & cancellation** — Automatically binds per-tool `AbortController`s, links optional external `AbortSignal`s, and combines signals via `AbortSignal.any()` (with automatic fallback for older browsers).
-- **Structured audit logging** — Emits timestamped audit events (`success`, `rejected`, `aborted`, `error`) with execution duration and resolved spec target.
+- **Structured audit logging** — Emits timestamped audit events (`success`, `rejected`, `aborted`, `rate_limited`, `error`) with execution duration and resolved spec target.
 - **Built-in testing & mock harness** — `@gilfink/webmcp-bridge/testing` (`createTestBridge`, `createMockModelContext`) for isolated unit and integration testing without a WebMCP browser.
 - **Built-in TypeScript types** — Ships strict `.d.ts` declarations without mutating global `Document`/`Navigator` types (conflict-free with `@angular/core` and official WebMCP DOM types).
 - **Tiny framework adapters** — Optional subpath exports for React (`/react`), Angular (`/angular`), Vue (`/vue`), and Lit / Web Components (`/lit`), keeping the core zero-dependency.
@@ -42,7 +42,7 @@ yarn add @gilfink/webmcp-bridge
 
 ## Usage Example
 
-The example below (adapted from [src/example.ts](./src/example.ts)) creates a namespaced bridge with a HITL confirmation dialog and audit logger, then registers read, low-risk mutation, and high-risk checkout tools for a shopping cart:
+The example below (adapted from [examples/cart-store.ts](./examples/cart-store.ts)) creates a namespaced bridge with a HITL confirmation dialog and audit logger, then registers read, low-risk mutation, and high-risk checkout tools for a shopping cart:
 
 ```ts
 import { WebMcpBridge } from '@gilfink/webmcp-bridge';
@@ -179,10 +179,14 @@ Creates a new bridge instance.
 | Option | Type | Description |
 | --- | --- | --- |
 | `namespace` | `string` (optional) | Prefix added to every registered tool name as `${namespace}_${def.name}`. |
-| `onConfirmRequired` | `HitlConfirmationHandler` (optional) | Async callback invoked before executing any tool with `riskLevel: 'mutate_high'`. Must resolve to `true` to allow execution or `false` to reject. |
-| `onAuditLog` | `(entry: AuditLogEntry) => void` (optional) | Receives an audit record after every tool invocation completes, is rejected, aborts, or errors. |
+| `onConfirmRequired` | `HitlConfirmationHandler` (optional) | Async callback invoked whenever `confirmPolicy` requires human approval. Must resolve to `true` to allow execution or `false` to reject. |
+| `confirmPolicy` | `ConfirmPolicy` (optional) | Controls which calls require HITL approval: `'mutate_high'` *(default)*, `'all_mutations'`, `'always'`, `'never'`, or `(def, input) => boolean`. |
+| `onAuditLog` | `(entry: AuditLogEntry) => void` (optional) | Receives an audit record after every tool invocation completes, is rejected, aborts, is rate-limited, or errors. |
 | `onToolsChange` | `ToolsChangeListener` (optional) | Subscribes to `'registered'` and `'unregistered'` tool lifecycle events. |
+| `onError` | `(error: unknown, context: BridgeErrorContext) => void` (optional) | Receives exceptions thrown by `onAuditLog` or `onToolsChange` observers so observer failures never break execution or teardown. |
 | `concurrency` | `'parallel' \| 'serial' \| 'drop' \| 'abort-previous'` (optional) | Default concurrency policy for all tools on this bridge (default: `'parallel'`). |
+| `timeoutMs` | `number` (optional) | Default execution timeout in milliseconds for all tools on this bridge (overridable per tool). |
+| `rateLimit` | `{ maxCalls: number; windowMs: number }` (optional) | Default sliding-window rate limit per tool (overridable per tool). |
 | `middleware` | `ToolMiddleware[]` (optional) | Initial middleware chain wrapping tool execution and result formatting. |
 | `modelContext` | `ModelContextAPI` (optional) | Explicit WebMCP surface (e.g. a mock context) to use instead of global `document`/`navigator`. |
 
@@ -194,7 +198,7 @@ Creates a new bridge instance.
   tool: string;      // Full (namespaced) tool name
   targetSpec: 'document' | 'navigator' | 'fallback' | 'custom';
   riskLevel: 'read' | 'mutate_low' | 'mutate_high';
-  status: 'success' | 'rejected' | 'aborted' | 'error';
+  status: 'success' | 'rejected' | 'aborted' | 'rate_limited' | 'error';
   durationMs: number;
 }
 ```
@@ -295,11 +299,53 @@ destroy(): void
 
 Unregisters and aborts all active tools managed by this bridge instance.
 
+#### `bridge.scope(subNamespace, options?)`
+
+```ts
+scope(subNamespace: string, options?: ScopedBridgeOptions): ScopedWebMcpBridge
+```
+
+Creates a scoped child bridge sharing the parent's `modelContext`, HITL handler, audit logger, and middleware while prefixing tool names (`${parentNs}_${subNamespace}_${name}`) and isolating `listTools()`, `onToolsChange()`, and `destroy()` to only tools registered through that scope:
+
+```ts
+const cartScope = bridge.scope('cart', { concurrency: 'drop', timeoutMs: 5000 });
+cartScope.register(addItemTool); // Registered as "acme_store_cart_add_item"
+
+// Unmount only cart tools without affecting other app features:
+cartScope.destroy();
+```
+
 ---
 
-### Concurrency Control
+### `defineTool()` & Standard Schema v1
 
-Set `concurrency` globally in `new WebMcpBridge({ concurrency })` or per tool on `AgentToolDefinition.concurrency`:
+Use `defineTool()` to infer `execute(input)` types directly from `inputSchema` without duplicating TypeScript generics—or plug in any Standard Schema v1 validator (Zod, Valibot, ArkType) via `validator`:
+
+```ts
+import { defineTool } from '@gilfink/webmcp-bridge';
+
+const checkoutTool = defineTool({
+  name: 'checkout_cart',
+  description: 'Places the order.',
+  riskLevel: 'mutate_high',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      shippingMethod: { type: 'string', enum: ['standard', 'express'] },
+      priority: { type: 'integer', minimum: 1, maximum: 5, default: 3 },
+    },
+    required: ['shippingMethod'],
+  },
+  // `input` is inferred as { shippingMethod: 'standard' | 'express'; priority: number }
+  execute: async (input) => submitOrder(input.shippingMethod, input.priority),
+});
+```
+
+---
+
+### Concurrency Control, Timeouts & Rate Limiting
+
+Set `concurrency`, `timeoutMs`, and `rateLimit` globally in `new WebMcpBridge(...)` or per tool on `AgentToolDefinition`:
 
 | Mode | Behavior |
 | --- | --- |
@@ -307,6 +353,28 @@ Set `concurrency` globally in `new WebMcpBridge({ concurrency })` or per tool on
 | `'serial'` | Queues overlapping invocations FIFO per tool; queued calls still abort immediately if their signal fires before their turn. |
 | `'drop'` | Immediately returns an error result if an invocation for the same tool is already in flight (ideal for preventing double-submit mutations). |
 | `'abort-previous'` | Aborts the previous in-flight invocation's `AbortSignal` and starts the new invocation (ideal for search/read tools). |
+
+- **`timeoutMs`**: Aborts the tool's `AbortSignal` with a `TimeoutError` if execution exceeds the deadline, releasing `'serial'`/`'drop'` locks cleanly.
+- **`rateLimit: { maxCalls, windowMs }`**: Enforces a sliding-window call cap per tool; exceeded calls fail immediately with `status: 'rate_limited'` in `onAuditLog`.
+
+---
+
+### Session-Scoped HITL Approvals (`createSessionConfirmHandler`)
+
+Wrap any `HitlConfirmationHandler` with `createSessionConfirmHandler()` so approved tools are remembered for the session (declined requests are never cached):
+
+```ts
+import { WebMcpBridge, createSessionConfirmHandler } from '@gilfink/webmcp-bridge';
+
+const confirmOnce = createSessionConfirmHandler(async ({ toolName, description }) =>
+  window.confirm(`Allow "${toolName}" (${description}) for this session?`)
+);
+
+const bridge = new WebMcpBridge({
+  confirmPolicy: 'all_mutations',
+  onConfirmRequired: confirmOnce,
+});
+```
 
 ---
 
@@ -350,16 +418,17 @@ You can also use `createMockModelContext()` directly (including `mock.install('d
 
 ### Exported Types
 
-All types (plus `validateAndSanitize`) are exported from the package root (`@gilfink/webmcp-bridge`):
+All types (plus `defineTool`, `createSessionConfirmHandler`, `ScopedWebMcpBridge`, and `validateAndSanitize`) are exported from the package root (`@gilfink/webmcp-bridge`):
 
-- **`BridgeOptions`**, **`AuditLogEntry`**, **`TargetSpec`**, **`ConcurrencyMode`**
+- **`BridgeOptions`**, **`ScopedBridgeOptions`**, **`BridgeErrorContext`**, **`AuditLogEntry`**, **`TargetSpec`**, **`ConcurrencyMode`**, **`RateLimitConfig`**, **`ConfirmPolicy`**
 - **`ToolRiskLevel`** — `'read' | 'mutate_low' | 'mutate_high'`.
-- **`JSONSchema`** & **`JSONSchemaProperty`** — Recursive object/array/primitive schema with `type` (`'string' | 'number' | 'integer' | 'boolean' | 'array' | 'object'`), `description`, `enum`, `default`, `minLength`, `maxLength`, `pattern`, `minimum`, `maximum`, `items`, `minItems`, `maxItems`, `properties`, `required`, and `additionalProperties`.
+- **`JSONSchema`**, **`JSONSchemaProperty`**, **`InferJSONSchema`**, **`InferJSONSchemaProperty`** — Recursive schema types and compile-time inference helpers.
+- **`StandardSchemaV1`**, **`StandardSchemaV1Result`**, **`StandardSchemaV1Issue`** — Zero-dependency Standard Schema v1 interfaces (Zod, Valibot, ArkType).
 - **`ToolAnnotations`** — `{ readOnlyHint?, destructiveHint?, idempotentHint?, openWorldHint?, consequentialHint? }`.
 - **`AgentToolDefinition<TInput>`** & **`AnyAgentToolDefinition`** — Tool specification passed to `register()` / `registerMany()`.
 - **`ToolExecutionContext`** — `{ signal: AbortSignal; confirmedByHuman: boolean }`.
 - **`AgentToolResult`** & **`AgentToolContentBlock`** — Standard MCP-style tool response supporting `text`, `image`, and `resource` content blocks, `isError`, and `structuredContent`.
-- **`HitlConfirmationHandler`** & **`HitlConfirmationRequest`** — Confirmation callback signature and payload.
+- **`HitlConfirmationHandler`**, **`HitlConfirmationRequest`**, **`SessionConfirmHandler`** — Confirmation callback signatures and session wrapper.
 - **`ToolMiddleware`** & **`ToolMiddlewareContext`** — Middleware types for `bridge.use()`.
 - **`RegisteredToolInfo`**, **`ToolsChangeEvent`**, **`ToolsChangeListener`** — Introspection and change-event types.
 - **`ModelContextAPI`**, **`NativeModelContextTool`**, **`NativeRegisterOptions`** — Native browser WebMCP surface interfaces.
@@ -507,12 +576,13 @@ Keep these rules in mind when integrating or generating code for `@gilfink/webmc
 
 ```bash
 pnpm install
-pnpm run typecheck   # Type-check all source files (including src/example.ts)
+pnpm run typecheck   # Type-check all source files
+pnpm test            # Run the Vitest unit test suite
 pnpm run build       # Clean dist/ and compile library via tsconfig.build.json
-pnpm run package     # Type-check, build, and generate local .tgz tarball
+pnpm run package     # Type-check, test, build, and generate local .tgz tarball
 ```
 
-Publish to npm (`prepublishOnly` automatically runs `typecheck` and `build`):
+Publish to npm (`prepublishOnly` automatically runs `typecheck`, `test`, and `build`):
 
 ```bash
 pnpm publish --dry-run --no-git-checks

@@ -1,27 +1,43 @@
-import { validateAndSanitize } from './schemaValidator.js';
+import {formatStandardSchemaIssues} from '../schema/defineTool.js';
+import {validateAndSanitize} from '../schema/validator.js';
 import type {
   AgentToolDefinition,
   AgentToolResult,
   AnyAgentToolDefinition,
   AuditLogEntry,
+  BridgeErrorContext,
   ConcurrencyMode,
+  ConfirmPolicy,
   HitlConfirmationHandler,
   ModelContextAPI,
+  RateLimitConfig,
   RegisteredToolInfo,
+  ScopedBridgeOptions,
   TargetSpec,
-  ToolAnnotations,
   ToolMiddleware,
   ToolMiddlewareContext,
   ToolRiskLevel,
   ToolsChangeListener,
-} from './types.js';
+} from '../types/index.js';
+import {requiresConfirmation} from './hitl.js';
+import {deriveAnnotations, formatToolOutput} from './result.js';
+import {ScopedWebMcpBridge} from './scopedBridge.js';
+import {combineSignals, createTimeoutSignal, getErrorMessage, isAbortError, waitForTurn,} from './signals.js';
 
 export interface BridgeOptions {
   namespace?: string;
   onConfirmRequired?: HitlConfirmationHandler;
+  /** Controls which tool invocations require HITL confirmation (default: `'mutate_high'`). */
+  confirmPolicy?: ConfirmPolicy;
   onAuditLog?: (entry: AuditLogEntry) => void;
   onToolsChange?: ToolsChangeListener;
+  /** Optional error callback invoked if an observer (`onAuditLog` or `onToolsChange`) throws. */
+  onError?: (error: unknown, context: BridgeErrorContext) => void;
   concurrency?: ConcurrencyMode;
+  /** Default execution timeout in milliseconds for all tools on this bridge. */
+  timeoutMs?: number;
+  /** Default sliding-window rate limit for all tools on this bridge. */
+  rateLimit?: RateLimitConfig;
   middleware?: ToolMiddleware[];
   /** Optional explicit ModelContextAPI (e.g. a mock context for isolated tests). */
   modelContext?: ModelContextAPI;
@@ -34,127 +50,18 @@ interface ActiveRegistration {
   inFlightCount: number;
   currentAbort: AbortController | null;
   serialTail: Promise<void>;
-}
-
-function deriveAnnotations(
-  riskLevel: ToolRiskLevel,
-  overrides?: ToolAnnotations
-): ToolAnnotations {
-  let defaults: ToolAnnotations;
-  switch (riskLevel) {
-    case 'read':
-      defaults = {
-        readOnlyHint: true,
-        destructiveHint: false,
-        idempotentHint: true,
-      };
-      break;
-    case 'mutate_low':
-      defaults = {
-        readOnlyHint: false,
-        destructiveHint: false,
-      };
-      break;
-    case 'mutate_high':
-      defaults = {
-        readOnlyHint: false,
-        destructiveHint: true,
-        consequentialHint: true,
-      };
-      break;
-  }
-
-  return overrides ? { ...defaults, ...overrides } : defaults;
-}
-
-function isAgentToolResult(value: unknown): value is AgentToolResult {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return false;
-  }
-
-  const obj = value as Record<string, unknown>;
-  if (!Array.isArray(obj.content)) {
-    return false;
-  }
-
-  for (const key of Object.keys(obj)) {
-    if (key !== 'content' && key !== 'isError' && key !== 'structuredContent') {
-      return false;
-    }
-  }
-
-  return obj.content.every((block) => {
-    if (typeof block !== 'object' || block === null) {
-      return false;
-    }
-    const candidate = block as Record<string, unknown>;
-    if (candidate.type === 'text') {
-      return typeof candidate.text === 'string';
-    }
-    if (candidate.type === 'image') {
-      return typeof candidate.data === 'string' && typeof candidate.mimeType === 'string';
-    }
-    if (candidate.type === 'resource') {
-      return (
-        typeof candidate.resource === 'object' &&
-        candidate.resource !== null &&
-        typeof (candidate.resource as Record<string, unknown>).uri === 'string'
-      );
-    }
-    return false;
-  });
-}
-
-function formatToolOutput(output: unknown): AgentToolResult {
-  if (isAgentToolResult(output)) {
-    return output;
-  }
-
-  const text =
-    typeof output === 'string'
-      ? output
-      : output === undefined
-        ? ''
-        : (JSON.stringify(output) ?? '');
-  const structuredContent =
-    typeof output === 'object' && output !== null && !Array.isArray(output)
-      ? (output as Record<string, unknown>)
-      : undefined;
-
-  return {
-    content: [{ type: 'text', text }],
-    structuredContent,
-  };
-}
-
-function waitForTurn(prev: Promise<void>, signal: AbortSignal): Promise<void> {
-  if (signal.aborted) {
-    return Promise.reject(new DOMException('Tool execution aborted', 'AbortError'));
-  }
-
-  return new Promise<void>((resolve, reject) => {
-    const onAbort = () => {
-      reject(new DOMException('Tool execution aborted', 'AbortError'));
-    };
-    signal.addEventListener('abort', onAbort, { once: true });
-    prev.then(
-      () => {
-        signal.removeEventListener('abort', onAbort);
-        resolve();
-      },
-      () => {
-        signal.removeEventListener('abort', onAbort);
-        resolve();
-      }
-    );
-  });
+  callTimestamps: number[];
 }
 
 export class WebMcpBridge {
   private readonly namespace: string;
   private readonly onConfirmRequired?: HitlConfirmationHandler;
+  private readonly confirmPolicy: ConfirmPolicy;
   private readonly onAuditLog?: (entry: AuditLogEntry) => void;
+  private readonly onError?: (error: unknown, context: BridgeErrorContext) => void;
   private readonly defaultConcurrency: ConcurrencyMode;
+  private readonly defaultTimeoutMs?: number;
+  private readonly defaultRateLimit?: RateLimitConfig;
   private readonly customModelContext?: ModelContextAPI;
   private readonly middlewares: ToolMiddleware[];
   private readonly toolsChangeListeners = new Set<ToolsChangeListener>();
@@ -163,13 +70,25 @@ export class WebMcpBridge {
   constructor(options: BridgeOptions = {}) {
     this.namespace = options.namespace ? `${options.namespace}_` : '';
     this.onConfirmRequired = options.onConfirmRequired;
+    this.confirmPolicy = options.confirmPolicy ?? 'mutate_high';
     this.onAuditLog = options.onAuditLog;
+    this.onError = options.onError;
     this.defaultConcurrency = options.concurrency ?? 'parallel';
+    this.defaultTimeoutMs = options.timeoutMs;
+    this.defaultRateLimit = options.rateLimit;
     this.customModelContext = options.modelContext;
     this.middlewares = options.middleware ? [...options.middleware] : [];
     if (options.onToolsChange) {
       this.toolsChangeListeners.add(options.onToolsChange);
     }
+  }
+
+  public getFullToolName(rawName: string): string {
+    return `${this.namespace}${rawName}`;
+  }
+
+  public scope(subNamespace: string, options: ScopedBridgeOptions = {}): ScopedWebMcpBridge {
+    return new ScopedWebMcpBridge(this, subNamespace, options);
   }
 
   public resolveContext(): {
@@ -232,20 +151,19 @@ export class WebMcpBridge {
     def: AgentToolDefinition<TInput>,
     externalSignal?: AbortSignal
   ): () => void {
-    const fullName = `${this.namespace}${def.name}`;
-
-    this.unregister(fullName);
-
-    const controller = new AbortController();
-
     if (externalSignal?.aborted) {
-      controller.abort(externalSignal.reason);
       return () => {};
     }
 
+    const fullName = `${this.namespace}${def.name}`;
+    this.unregister(fullName);
+
+    const controller = new AbortController();
     const { api, spec } = this.resolveContext();
     const annotations = deriveAnnotations(def.riskLevel, def.annotations);
     const concurrency = def.concurrency ?? this.defaultConcurrency;
+    const timeoutMs = def.timeoutMs ?? this.defaultTimeoutMs;
+    const rateLimit = def.rateLimit ?? this.defaultRateLimit;
     const nativeInputSchema = {
       ...def.inputSchema,
       additionalProperties: def.inputSchema.additionalProperties ?? false,
@@ -262,11 +180,14 @@ export class WebMcpBridge {
         inputSchema: nativeInputSchema,
         annotations: { ...annotations },
         concurrency,
+        timeoutMs,
+        rateLimit: rateLimit ? { ...rateLimit } : undefined,
         available: def.isAvailable ? def.isAvailable() : true,
       }),
       inFlightCount: 0,
       currentAbort: null,
       serialTail: Promise.resolve(),
+      callTimestamps: [],
     };
 
     const executePipeline = async (
@@ -274,6 +195,26 @@ export class WebMcpBridge {
       client?: { signal?: AbortSignal }
     ): Promise<AgentToolResult> => {
       const start = performance.now();
+
+      if (rateLimit && rateLimit.maxCalls > 0 && rateLimit.windowMs > 0) {
+        const now = Date.now();
+        const cutoff = now - rateLimit.windowMs;
+        while (
+          registration.callTimestamps.length > 0 &&
+          (registration.callTimestamps[0] ?? 0) <= cutoff
+        ) {
+          registration.callTimestamps.shift();
+        }
+        if (registration.callTimestamps.length >= rateLimit.maxCalls) {
+          const message = `Tool "${fullName}" rate limit exceeded (${rateLimit.maxCalls} calls per ${rateLimit.windowMs}ms).`;
+          this.log(fullName, spec, def.riskLevel, 'rate_limited', start);
+          return {
+            isError: true,
+            content: [{ type: 'text', text: message }],
+          };
+        }
+        registration.callTimestamps.push(now);
+      }
 
       if (concurrency === 'drop' && registration.inFlightCount > 0) {
         const message = `Tool "${fullName}" is already running and concurrent calls are dropped.`;
@@ -287,15 +228,25 @@ export class WebMcpBridge {
       let invocationAbort: AbortController | null = null;
       if (concurrency === 'abort-previous') {
         if (registration.currentAbort && !registration.currentAbort.signal.aborted) {
-          registration.currentAbort.abort('superseded');
+          registration.currentAbort.abort(
+            new DOMException(`Tool "${fullName}" superseded by newer invocation`, 'AbortError')
+          );
         }
         invocationAbort = new AbortController();
         registration.currentAbort = invocationAbort;
       }
 
+      const timeoutHandle =
+        timeoutMs !== undefined && timeoutMs > 0
+          ? createTimeoutSignal(timeoutMs, fullName)
+          : null;
+
       const signalsToCombine: AbortSignal[] = [controller.signal];
       if (invocationAbort) {
         signalsToCombine.push(invocationAbort.signal);
+      }
+      if (timeoutHandle) {
+        signalsToCombine.push(timeoutHandle.signal);
       }
       if (client?.signal) {
         signalsToCombine.push(client.signal);
@@ -303,26 +254,45 @@ export class WebMcpBridge {
 
       const { signal: executionSignal, cleanup: cleanupSignals } =
         signalsToCombine.length > 1
-          ? this.combineSignals(signalsToCombine)
+          ? combineSignals(signalsToCombine)
           : { signal: controller.signal, cleanup: () => {} };
 
       const runCore = async (): Promise<AgentToolResult> => {
         registration.inFlightCount += 1;
         try {
           if (executionSignal.aborted) {
-            throw new DOMException('Tool execution aborted', 'AbortError');
+            throw executionSignal.reason instanceof Error
+              ? executionSignal.reason
+              : new DOMException('Tool execution aborted', 'AbortError');
           }
 
           if (def.isAvailable && !def.isAvailable()) {
             throw new Error(`Tool "${fullName}" is unavailable in the current app state.`);
           }
 
-          const validatedInput = validateAndSanitize<TInput>(rawArgs, nativeInputSchema);
+          let validatedInput = validateAndSanitize<TInput>(rawArgs, nativeInputSchema);
+
+          if (def.validator) {
+            const validationResult = await def.validator['~standard'].validate(validatedInput);
+            if (executionSignal.aborted) {
+              throw executionSignal.reason instanceof Error
+                ? executionSignal.reason
+                : new DOMException('Tool execution aborted', 'AbortError');
+            }
+            if (validationResult.issues) {
+              throw new Error(
+                `Validation failed for "${fullName}": ${formatStandardSchemaIssues(validationResult.issues)}`
+              );
+            }
+            validatedInput = validationResult.value;
+          }
 
           let confirmedByHuman = false;
-          if (def.riskLevel === 'mutate_high') {
+          if (requiresConfirmation(this.confirmPolicy, def, validatedInput)) {
             if (!this.onConfirmRequired) {
-              throw new Error(`High-risk tool "${fullName}" blocked: no HITL handler configured.`);
+              throw new Error(
+                `Tool "${fullName}" blocked: confirmation required, but no HITL handler configured.`
+              );
             }
 
             confirmedByHuman = await this.onConfirmRequired({
@@ -333,7 +303,9 @@ export class WebMcpBridge {
             });
 
             if (executionSignal.aborted) {
-              throw new DOMException('Confirmation aborted', 'AbortError');
+              throw executionSignal.reason instanceof Error
+                ? executionSignal.reason
+                : new DOMException('Confirmation aborted', 'AbortError');
             }
 
             if (!confirmedByHuman) {
@@ -364,7 +336,9 @@ export class WebMcpBridge {
           });
 
           if (executionSignal.aborted) {
-            throw new DOMException('Tool execution aborted', 'AbortError');
+            throw executionSignal.reason instanceof Error
+              ? executionSignal.reason
+              : new DOMException('Tool execution aborted', 'AbortError');
           }
 
           this.log(fullName, spec, def.riskLevel, result.isError ? 'error' : 'success', start);
@@ -378,10 +352,9 @@ export class WebMcpBridge {
         if (concurrency === 'serial') {
           const prev = registration.serialTail;
           let releaseTurn!: () => void;
-          const turnDone = new Promise<void>((resolve) => {
+          registration.serialTail = new Promise<void>((resolve) => {
             releaseTurn = resolve;
           });
-          registration.serialTail = turnDone;
 
           try {
             await waitForTurn(prev, executionSignal);
@@ -399,10 +372,10 @@ export class WebMcpBridge {
 
         return await runCore();
       } catch (err) {
-        const isAbort = err instanceof DOMException && err.name === 'AbortError';
-        this.log(fullName, spec, def.riskLevel, isAbort ? 'aborted' : 'error', start);
+        const aborted = isAbortError(err, executionSignal);
+        this.log(fullName, spec, def.riskLevel, aborted ? 'aborted' : 'error', start);
 
-        const message = err instanceof Error ? err.message : 'Unknown execution error';
+        const message = getErrorMessage(err, executionSignal);
         return {
           isError: true,
           content: [{ type: 'text', text: message }],
@@ -411,6 +384,7 @@ export class WebMcpBridge {
         if (invocationAbort && registration.currentAbort === invocationAbort) {
           registration.currentAbort = null;
         }
+        timeoutHandle?.cleanup();
         cleanupSignals();
       }
     };
@@ -439,10 +413,12 @@ export class WebMcpBridge {
       externalSignal?.removeEventListener('abort', onExternalAbort);
 
       if (!controller.signal.aborted) {
-        controller.abort('unregistered');
+        controller.abort(new DOMException(`Tool "${fullName}" unregistered`, 'AbortError'));
       }
       if (registration.currentAbort && !registration.currentAbort.signal.aborted) {
-        registration.currentAbort.abort('unregistered');
+        registration.currentAbort.abort(
+          new DOMException(`Tool "${fullName}" unregistered`, 'AbortError')
+        );
       }
       if (nativeHandle && typeof nativeHandle.unregister === 'function') {
         nativeHandle.unregister();
@@ -514,8 +490,12 @@ export class WebMcpBridge {
       return;
     }
     const tools = this.listTools();
-    for (const listener of this.toolsChangeListeners) {
-      listener({ type, toolName, tools });
+    for (const listener of Array.from(this.toolsChangeListeners)) {
+      try {
+        listener({ type, toolName, tools });
+      } catch (err) {
+        this.reportObserverError(err, { source: 'toolsChange', toolName });
+      }
     }
   }
 
@@ -541,42 +521,6 @@ export class WebMcpBridge {
     return dispatch(0);
   }
 
-  private combineSignals(signals: AbortSignal[]): {
-    signal: AbortSignal;
-    cleanup: () => void;
-  } {
-    if (typeof AbortSignal.any === 'function') {
-      return { signal: AbortSignal.any(signals), cleanup: () => {} };
-    }
-
-    const combined = new AbortController();
-    for (const sig of signals) {
-      if (sig.aborted) {
-        combined.abort(sig.reason);
-        return { signal: combined.signal, cleanup: () => {} };
-      }
-    }
-
-    const listeners: Array<{ sig: AbortSignal; handler: () => void }> = [];
-    const cleanup = () => {
-      for (const { sig, handler } of listeners) {
-        sig.removeEventListener('abort', handler);
-      }
-      listeners.length = 0;
-    };
-
-    for (const sig of signals) {
-      const handler = () => {
-        cleanup();
-        combined.abort(sig.reason);
-      };
-      listeners.push({ sig, handler });
-      sig.addEventListener('abort', handler, { once: true });
-    }
-
-    return { signal: combined.signal, cleanup };
-  }
-
   private log(
     tool: string,
     targetSpec: TargetSpec,
@@ -584,13 +528,28 @@ export class WebMcpBridge {
     status: AuditLogEntry['status'],
     startMs: number
   ): void {
-    this.onAuditLog?.({
-      timestamp: new Date().toISOString(),
-      tool,
-      targetSpec,
-      riskLevel,
-      status,
-      durationMs: Math.round(performance.now() - startMs),
-    });
+    if (!this.onAuditLog) {
+      return;
+    }
+    try {
+      this.onAuditLog({
+        timestamp: new Date().toISOString(),
+        tool,
+        targetSpec,
+        riskLevel,
+        status,
+        durationMs: Math.round(performance.now() - startMs),
+      });
+    } catch (err) {
+      this.reportObserverError(err, { source: 'auditLog', toolName: tool });
+    }
+  }
+
+  private reportObserverError(error: unknown, context: BridgeErrorContext): void {
+    try {
+      this.onError?.(error, context);
+    } catch {
+      // Never allow an observer error handler to break bridge execution or teardown.
+    }
   }
 }

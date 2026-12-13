@@ -1,9 +1,8 @@
 import type { ReactiveController, ReactiveControllerHost } from 'lit';
-import type { AgentToolDefinition } from '../types.js';
-import type { WebMcpBridge } from '../webMCPBridge.js';
+import type { AgentToolDefinition, AnyAgentToolDefinition } from '../types/index.js';
+import type { WebMcpBridge } from '../core/bridge.js';
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-export type AnyAgentToolDefinition = AgentToolDefinition<any>;
+export type { AnyAgentToolDefinition };
 
 export class WebMcpController implements ReactiveController {
   private readonly defs = new Set<AnyAgentToolDefinition>();
@@ -68,7 +67,7 @@ export class WebMcpController implements ReactiveController {
 
   public hostDisconnected(): void {
     this.connected = false;
-    this.connectionController?.abort('disconnected');
+    this.connectionController?.abort(new DOMException('Host disconnected', 'AbortError'));
     this.connectionController = null;
 
     for (const cleanup of this.cleanups.values()) {

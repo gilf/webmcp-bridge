@@ -1,18 +1,17 @@
 import {
   getCurrentScope,
   inject,
+  type InjectionKey,
+  type MaybeRefOrGetter,
   onScopeDispose,
   provide,
   toValue,
   watchEffect,
-  type InjectionKey,
-  type MaybeRefOrGetter,
 } from 'vue';
-import type { AgentToolDefinition } from '../types.js';
-import { WebMcpBridge, type BridgeOptions } from '../webMCPBridge.js';
+import type {AgentToolDefinition, AnyAgentToolDefinition} from '../types/index.js';
+import {type BridgeOptions, WebMcpBridge} from '../core/bridge.js';
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-export type AnyAgentToolDefinition = AgentToolDefinition<any>;
+export type { AnyAgentToolDefinition };
 
 export const WEBMCP_BRIDGE_KEY: InjectionKey<WebMcpBridge> = Symbol('WEBMCP_BRIDGE');
 
@@ -58,7 +57,7 @@ export function useWebMcpTool<TInput extends Record<string, unknown> = Record<st
 ): () => void {
   const bridge = useWebMcpBridge(options.bridge);
 
-  const stop = watchEffect((onCleanup) => {
+  return watchEffect((onCleanup) => {
     const enabled = options.enabled !== undefined ? toValue(options.enabled) : true;
     if (!enabled) {
       return;
@@ -68,8 +67,6 @@ export function useWebMcpTool<TInput extends Record<string, unknown> = Record<st
     const unregister = bridge.register(currentDef, options.signal);
     onCleanup(unregister);
   });
-
-  return stop;
 }
 
 export function useWebMcpTools(
@@ -78,20 +75,14 @@ export function useWebMcpTools(
 ): () => void {
   const bridge = useWebMcpBridge(options.bridge);
 
-  const stop = watchEffect((onCleanup) => {
+  return watchEffect((onCleanup) => {
     const enabled = options.enabled !== undefined ? toValue(options.enabled) : true;
     if (!enabled) {
       return;
     }
 
     const currentDefs = toValue(defs);
-    const cleanups = currentDefs.map((def) => bridge.register(def, options.signal));
-    onCleanup(() => {
-      for (const cleanup of cleanups) {
-        cleanup();
-      }
-    });
+    const unregisterAll = bridge.registerMany(currentDefs, options.signal);
+    onCleanup(unregisterAll);
   });
-
-  return stop;
 }

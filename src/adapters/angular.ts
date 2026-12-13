@@ -1,9 +1,8 @@
 import { DestroyRef, InjectionToken, inject, type Provider } from '@angular/core';
-import type { AgentToolDefinition } from '../types.js';
-import { WebMcpBridge, type BridgeOptions } from '../webMCPBridge.js';
+import type { AgentToolDefinition, AnyAgentToolDefinition } from '../types/index.js';
+import { WebMcpBridge, type BridgeOptions } from '../core/bridge.js';
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-export type AnyAgentToolDefinition = AgentToolDefinition<any>;
+export type { AnyAgentToolDefinition };
 
 export const WEBMCP_BRIDGE = new InjectionToken<WebMcpBridge>('WEBMCP_BRIDGE');
 
@@ -60,13 +59,7 @@ export function registerWebMcpTools(
   const bridge = options.bridge ?? inject(WEBMCP_BRIDGE);
   const destroyRef = options.destroyRef ?? inject(DestroyRef);
 
-  const cleanups = defs.map((def) => bridge.register(def, options.signal));
-  const unregisterAll = () => {
-    for (const cleanup of cleanups) {
-      cleanup();
-    }
-  };
-
+  const unregisterAll = bridge.registerMany(defs, options.signal);
   const removeOnDestroy = destroyRef.onDestroy(unregisterAll);
 
   return () => {

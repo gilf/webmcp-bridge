@@ -4,6 +4,14 @@
   "description": "WebMCP bridge for registering and executing browser Model Context Protocol tools with HITL confirmation and audit logging.",
   "license": "MIT",
   "author": "Gil Fink",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/gilf/webmcp-bridge.git"
+  },
+  "homepage": "https://github.com/gilf/webmcp-bridge#readme",
+  "bugs": {
+    "url": "https://github.com/gilf/webmcp-bridge/issues"
+  },
   "keywords": [
     "webmcp",
     "mcp",
@@ -42,8 +50,8 @@
       "import": "./dist/adapters/lit.js"
     },
     "./testing": {
-      "types": "./dist/testing.d.ts",
-      "import": "./dist/testing.js"
+      "types": "./dist/testing/index.d.ts",
+      "import": "./dist/testing/index.js"
     }
   },
   "files": [
@@ -76,9 +84,11 @@
   "scripts": {
     "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
     "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
     "build": "pnpm run clean && tsc -p tsconfig.build.json",
-    "package": "pnpm run typecheck && pnpm run build && pnpm pack",
-    "prepublishOnly": "pnpm run typecheck && pnpm run build"
+    "package": "pnpm run typecheck && pnpm test && pnpm run build && pnpm pack",
+    "prepublishOnly": "pnpm run typecheck && pnpm test && pnpm run build"
   },
   "engines": {
     "node": ">=20"
@@ -90,6 +100,7 @@
     "react": "^19.3.1",
     "rxjs": "^7.8.2",
     "typescript": "^7.0.2",
+    "vitest": "^5.1.2",
     "vue": "^3.5.47"
   }
 }

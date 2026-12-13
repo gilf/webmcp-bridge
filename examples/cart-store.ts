@@ -1,4 +1,4 @@
-import { WebMcpBridge } from './webMCPBridge.js';
+import { WebMcpBridge } from '../src/index.js';
 
 export const agentBridge = new WebMcpBridge({
   namespace: 'acme_store',
