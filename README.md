@@ -6,6 +6,8 @@
 
 A zero-dependency TypeScript ESM library for safely registering and executing browser **WebMCP** (`document.modelContext` / `navigator.modelContext`) tools with schema validation, risk-tiered Human-in-the-Loop (HITL) confirmation, `AbortSignal` lifecycle binding, and audit logging.
 
+> **Live Interactive Playground:** [https://gilf.github.io/webmcp-bridge/](https://gilf.github.io/webmcp-bridge/) — try registering scoped cart tools, triggering schema validation, rate limits, `drop` concurrency, PII redaction middleware, and the HITL confirmation modal right in your browser (works in both native WebMCP browsers and standard browsers via `createMockModelContext()`).
+
 ## Features
 
 - **Spec-resilient context resolution** — Prefers the standard `document.modelContext` surface, falls back to the earlier `navigator.modelContext` draft, accepts an injected `modelContext`, and degrades gracefully when WebMCP is unavailable (e.g. SSR or unsupported browsers).
@@ -576,10 +578,11 @@ Keep these rules in mind when integrating or generating code for `@gilfink/webmc
 
 ```bash
 pnpm install
-pnpm run typecheck   # Type-check all source files
-pnpm test            # Run the Vitest unit test suite
-pnpm run build       # Clean dist/ and compile library via tsconfig.build.json
-pnpm run package     # Type-check, test, build, and generate local .tgz tarball
+pnpm run typecheck    # Type-check all source files
+pnpm test             # Run the Vitest unit test suite
+pnpm run build        # Clean dist/ and compile library via tsconfig.build.json
+pnpm run build:pages  # Build library and assemble GitHub Pages site in _site/
+pnpm run package      # Type-check, test, build, and generate local .tgz tarball
 ```
 
 Publish to npm (`prepublishOnly` automatically runs `typecheck`, `test`, and `build`):

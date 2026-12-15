@@ -1,0 +1,377 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>@gilfink/webmcp-bridge — Interactive WebMCP Playground</title>
+    <meta
+      name="description"
+      content="Interactive playground for @gilfink/webmcp-bridge: zero-dependency TypeScript ESM bridge for browser WebMCP tools with schema validation, HITL confirmation, concurrency control, middleware, and audit logging."
+    />
+    <link rel="icon" type="image/png" href="./images/webmcp-bridge-logo.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div class="bg-glow" aria-hidden="true"></div>
+
+    <header class="topbar">
+      <div class="container topbar-inner">
+        <a class="brand" href="#top">
+          <img
+            src="./images/webmcp-bridge-logo.png"
+            alt="webmcp-bridge logo"
+            class="brand-logo"
+            width="40"
+            height="40"
+          />
+          <div>
+            <span class="brand-name">@gilfink/webmcp-bridge</span>
+            <span class="brand-version">v0.2.0</span>
+          </div>
+        </a>
+
+        <div class="topbar-actions">
+          <span id="context-pill" class="status-pill status-pill--sim" title="Active WebMCP context">
+            <span class="status-dot"></span>
+            <span id="context-pill-text">Detecting WebMCP…</span>
+          </span>
+          <a
+            class="nav-link"
+            href="https://www.npmjs.com/package/@gilfink/webmcp-bridge"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            npm
+          </a>
+          <a
+            class="nav-link nav-link--primary"
+            href="https://github.com/gilf/webmcp-bridge"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            GitHub
+          </a>
+        </div>
+      </div>
+    </header>
+
+    <main id="top" class="container">
+      <section class="hero">
+        <div class="hero-content">
+          <div class="hero-eyebrow">Zero-Dependency TypeScript ESM • Browser WebMCP</div>
+          <h1>
+            Safely expose browser tools to
+            <span class="gradient-text">AI agents</span>
+          </h1>
+          <p class="hero-subtitle">
+            Register WebMCP tools with recursive JSON Schema validation, risk-tiered Human-in-the-Loop
+            approval, concurrency &amp; rate-limit guardrails, composable middleware, scoped lifecycles,
+            and structured audit logging.
+          </p>
+
+          <div class="hero-bar">
+            <div class="install-box">
+              <code>pnpm add @gilfink/webmcp-bridge</code>
+              <button
+                type="button"
+                id="copy-install-btn"
+                class="btn btn--ghost btn--sm"
+                aria-label="Copy install command"
+              >
+                Copy
+              </button>
+            </div>
+            <div class="hero-badges">
+              <span class="chip">0 Runtime Deps</span>
+              <span class="chip">React • Angular • Vue • Lit</span>
+              <span class="chip">Testing Harness Built-in</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="hero-visual">
+          <img
+            src="./images/webmcp-bridge-logo.png"
+            alt="WebMCP Bridge connecting browser UI to AI agent graph"
+            class="hero-logo"
+          />
+        </div>
+      </section>
+
+      <!-- Live Playground Controls -->
+      <section class="panel controls-panel" aria-label="Bridge configuration">
+        <div class="controls-header">
+          <div>
+            <h2>Live Bridge Configuration</h2>
+            <p class="muted">
+              Changes below reconfigure the live <code>WebMcpBridge</code> instance running on this page.
+            </p>
+          </div>
+          <div class="controls-stats">
+            <div class="stat-box">
+              <span class="stat-label">Active Tools</span>
+              <span id="stat-tools" class="stat-value">0</span>
+            </div>
+            <div class="stat-box">
+              <span class="stat-label">Invocations</span>
+              <span id="stat-calls" class="stat-value">0</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="controls-grid">
+          <label class="control-item">
+            <span class="control-label">HITL Confirm Policy</span>
+            <select id="confirm-policy-select" class="select">
+              <option value="mutate_high" selected>mutate_high (default)</option>
+              <option value="all_mutations">all_mutations (low + high)</option>
+              <option value="always">always (every tool)</option>
+              <option value="never">never (no prompt)</option>
+            </select>
+          </label>
+
+          <label class="control-toggle">
+            <input type="checkbox" id="session-confirm-toggle" />
+            <span>
+              <strong>Session Approval</strong>
+              <small>Wrap with <code>createSessionConfirmHandler()</code></small>
+            </span>
+          </label>
+
+          <label class="control-toggle">
+            <input type="checkbox" id="pii-middleware-toggle" checked />
+            <span>
+              <strong>PII Redaction Middleware</strong>
+              <small>Active via <code>bridge.use()</code></small>
+            </span>
+          </label>
+
+          <label class="control-toggle">
+            <input type="checkbox" id="cart-scope-toggle" checked />
+            <span>
+              <strong>Cart Scope Mounted</strong>
+              <small>Toggle <code>bridge.scope('cart')</code> lifecycle</small>
+            </span>
+          </label>
+
+          <div class="control-actions">
+            <button type="button" id="clear-session-btn" class="btn btn--ghost btn--sm">
+              Reset Session Approvals
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3-Column Interactive Playground -->
+      <section class="playground-grid" aria-label="Interactive WebMCP playground">
+        <!-- Column 1: Host App (Acme Store) -->
+        <article class="panel store-panel">
+          <div class="panel-header">
+            <div>
+              <h3>1. Host Web App (Acme Store)</h3>
+              <p class="muted">State mutated directly by registered WebMCP tools</p>
+            </div>
+            <button type="button" id="reset-store-btn" class="btn btn--ghost btn--sm">Reset</button>
+          </div>
+
+          <div id="catalog-list" class="catalog-list"></div>
+
+          <div class="cart-section">
+            <div class="section-row">
+              <h4>Shopping Cart</h4>
+              <span id="cart-badge" class="badge badge--neutral">0 items</span>
+            </div>
+            <div id="cart-items" class="cart-items"></div>
+            <div id="cart-summary" class="cart-summary"></div>
+          </div>
+
+          <div class="orders-section">
+            <h4>Recent Orders</h4>
+            <div id="orders-list" class="orders-list">
+              <p class="empty-state">No orders placed yet. Run <code>checkout_cart</code> as an agent.</p>
+            </div>
+          </div>
+        </article>
+
+        <!-- Column 2: AI Agent Simulator & Registered Tools -->
+        <article class="panel agent-panel">
+          <div class="panel-header">
+            <div>
+              <h3>2. AI Agent Tool Simulator</h3>
+              <p class="muted">Live registry from <code>bridge.listTools()</code> &amp; <code>onToolsChange()</code></p>
+            </div>
+          </div>
+
+          <div class="scenarios">
+            <span class="scenarios-label">Quick Demo Scenarios:</span>
+            <div class="scenario-buttons">
+              <button type="button" class="btn btn--chip" data-scenario="add-keyboard">
+                + Add Keyboard ×2
+              </button>
+              <button type="button" class="btn btn--chip" data-scenario="read-cart">
+                Read Cart
+              </button>
+              <button type="button" class="btn btn--chip" data-scenario="apply-promo">
+                Apply WEBMCP20
+              </button>
+              <button type="button" class="btn btn--chip btn--warn" data-scenario="schema-error">
+                Trigger Schema Error
+              </button>
+              <button type="button" class="btn btn--chip btn--warn" data-scenario="rate-limit">
+                Burst Rate Limit (5×)
+              </button>
+              <button type="button" class="btn btn--chip btn--accent" data-scenario="checkout">
+                Checkout (HITL)
+              </button>
+              <button type="button" class="btn btn--chip btn--accent" data-scenario="concurrent-drop">
+                Double Checkout (Drop)
+              </button>
+            </div>
+          </div>
+
+          <div id="tool-registry" class="tool-registry"></div>
+
+          <div class="invoker">
+            <div class="section-row">
+              <h4>Invoke Selected Tool</h4>
+              <code id="selected-tool-name" class="selected-tool-tag">None selected</code>
+            </div>
+            <textarea
+              id="tool-args-input"
+              class="code-input"
+              rows="5"
+              spellcheck="false"
+              aria-label="Tool JSON arguments"
+            >{}</textarea>
+            <div class="invoker-actions">
+              <button type="button" id="invoke-tool-btn" class="btn btn--primary">
+                Invoke Tool as Agent
+              </button>
+              <button type="button" id="abort-call-btn" class="btn btn--danger btn--sm" disabled>
+                Abort In-Flight
+              </button>
+            </div>
+
+            <div class="result-box">
+              <div class="section-row">
+                <span class="result-label">Last <code>AgentToolResult</code></span>
+                <span id="result-status-badge" class="badge badge--neutral">Idle</span>
+              </div>
+              <pre id="tool-result-output" class="code-output">// Click a scenario or invoke a tool to see the MCP response</pre>
+            </div>
+          </div>
+        </article>
+
+        <!-- Column 3: Live Audit Stream -->
+        <article class="panel audit-panel">
+          <div class="panel-header">
+            <div>
+              <h3>3. Live Audit Log</h3>
+              <p class="muted">Real-time events from <code>onAuditLog</code></p>
+            </div>
+            <button type="button" id="clear-audit-btn" class="btn btn--ghost btn--sm">Clear</button>
+          </div>
+
+          <div id="audit-stream" class="audit-stream">
+            <p class="empty-state">Waiting for tool invocations…</p>
+          </div>
+        </article>
+      </section>
+
+      <!-- Code Examples Section -->
+      <section class="panel code-section" aria-label="Library usage examples">
+        <div class="panel-header">
+          <div>
+            <h2>Library Usage Examples</h2>
+            <p class="muted">Zero-dependency core plus tiny subpath adapters for React, Angular, Vue, Lit, and Testing</p>
+          </div>
+          <button type="button" id="copy-snippet-btn" class="btn btn--ghost btn--sm">
+            Copy Snippet
+          </button>
+        </div>
+
+        <div class="tabs" role="tablist" aria-label="Code examples">
+          <button type="button" class="tab is-active" role="tab" aria-selected="true" data-tab="core">
+            Core Bridge
+          </button>
+          <button type="button" class="tab" role="tab" aria-selected="false" data-tab="define">
+            defineTool()
+          </button>
+          <button type="button" class="tab" role="tab" aria-selected="false" data-tab="react">
+            React
+          </button>
+          <button type="button" class="tab" role="tab" aria-selected="false" data-tab="angular">
+            Angular
+          </button>
+          <button type="button" class="tab" role="tab" aria-selected="false" data-tab="vue">
+            Vue
+          </button>
+          <button type="button" class="tab" role="tab" aria-selected="false" data-tab="lit">
+            Lit
+          </button>
+          <button type="button" class="tab" role="tab" aria-selected="false" data-tab="testing">
+            Testing
+          </button>
+        </div>
+
+        <pre id="code-snippet-display" class="code-snippet"></pre>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <div class="container footer-inner">
+        <span>MIT License © 2026 Gil Fink</span>
+        <div class="footer-links">
+          <a href="https://github.com/gilf/webmcp-bridge" target="_blank" rel="noopener noreferrer">
+            GitHub Repository
+          </a>
+          <a
+            href="https://www.npmjs.com/package/@gilfink/webmcp-bridge"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            npm Package
+          </a>
+          <a
+            href="https://github.com/gilf/webmcp-bridge/blob/main/README.md"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            API Documentation
+          </a>
+        </div>
+      </div>
+    </footer>
+
+    <!-- Accessible HITL Confirmation Modal -->
+    <dialog id="hitl-dialog" class="hitl-dialog" aria-labelledby="hitl-title">
+      <div class="hitl-card">
+        <div class="hitl-header">
+          <span class="badge badge--high">Human-in-the-Loop Confirmation</span>
+          <h3 id="hitl-title">Approve AI Agent Action?</h3>
+        </div>
+        <p id="hitl-description" class="hitl-description"></p>
+        <div class="hitl-meta">
+          <span class="muted">Tool:</span>
+          <code id="hitl-tool-name"></code>
+        </div>
+        <div class="hitl-payload">
+          <span class="muted">Validated &amp; Sanitized Input:</span>
+          <pre id="hitl-input-json" class="code-output"></pre>
+        </div>
+        <div class="hitl-actions">
+          <button type="button" id="hitl-decline-btn" class="btn btn--danger">Decline</button>
+          <button type="button" id="hitl-approve-btn" class="btn btn--primary">Approve Action</button>
+        </div>
+      </div>
+    </dialog>
+
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

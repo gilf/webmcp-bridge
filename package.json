@@ -1,6 +1,6 @@
 {
   "name": "@gilfink/webmcp-bridge",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "WebMCP bridge for registering and executing browser Model Context Protocol tools with HITL confirmation and audit logging.",
   "license": "MIT",
   "author": "Gil Fink",
@@ -87,6 +87,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "build": "pnpm run clean && tsc -p tsconfig.build.json",
+    "build:pages": "pnpm run build && node scripts/build-pages.mjs",
     "package": "pnpm run typecheck && pnpm test && pnpm run build && pnpm pack",
     "prepublishOnly": "pnpm run typecheck && pnpm test && pnpm run build"
   },
