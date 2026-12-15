@@ -6,7 +6,13 @@
 
 A zero-dependency TypeScript ESM library for safely registering and executing browser **WebMCP** (`document.modelContext` / `navigator.modelContext`) tools with schema validation, risk-tiered Human-in-the-Loop (HITL) confirmation, `AbortSignal` lifecycle binding, and audit logging.
 
-> **Live Interactive Playground:** [https://gilf.github.io/webmcp-bridge/](https://gilf.github.io/webmcp-bridge/) — try registering scoped cart tools, triggering schema validation, rate limits, `drop` concurrency, PII redaction middleware, and the HITL confirmation modal right in your browser (works in both native WebMCP browsers and standard browsers via `createMockModelContext()`).
+<div align="center">
+
+[![Live Playground](https://img.shields.io/badge/Live%20Playground-GitHub%20Pages-brightgreen?style=for-the-badge&logo=github)](https://gilf.github.io/webmcp-bridge/)
+
+</div>
+
+---
 
 ## Features
 
