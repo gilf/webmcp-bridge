@@ -19,3 +19,4 @@ _site/
 .DS_Store
 Thumbs.db
 .idea/
+coverage/

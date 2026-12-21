@@ -1,4 +1,8 @@
-import { createEnvironmentInjector, runInInjectionContext } from '@angular/core';
+import {
+  createEnvironmentInjector,
+  runInInjectionContext,
+  type EnvironmentInjector,
+} from '@angular/core';
 import { describe, expect, it } from 'vitest';
 import { effectScope, nextTick, ref } from 'vue';
 import {
@@ -106,9 +110,10 @@ describe('Framework adapters', () => {
 
   it('Angular DI helpers register tools and clean up automatically on injector destroy', async () => {
     const mock = createMockModelContext();
-    const injector = createEnvironmentInjector([
-      provideWebMcpBridge({ namespace: 'ng', modelContext: mock }),
-    ]);
+    const injector = createEnvironmentInjector(
+      [provideWebMcpBridge({ namespace: 'ng', modelContext: mock })],
+      null as unknown as EnvironmentInjector
+    );
 
     runInInjectionContext(injector, () => {
       const bridge = injectWebMcpBridge();

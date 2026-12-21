@@ -48,15 +48,17 @@ This document serves as the canonical reference and behavioral guide for AI agen
 - `@gilfink/webmcp-bridge/lit` → [src/adapters/lit.ts](./src/adapters/lit.ts)
 
 ### Core Runtime ([src/core/](./src/core/))
-- **[bridge.ts](./src/core/bridge.ts)**: `WebMcpBridge` and `BridgeOptions` — tool registration (`register`, `registerMany`), execution pipeline (rate limit → concurrency → signal composition & timeout → availability → schema & Standard Schema validation → HITL policy → middleware → output formatting → audit logging), introspection (`listTools`, `getTool`, `has`), `onToolsChange`, `use`, `scope`, `unregister`, and `destroy`.
-- **[scopedBridge.ts](./src/core/scopedBridge.ts)**: `ScopedWebMcpBridge` — child bridge created via `bridge.scope(subNamespace, options?)` sharing parent middleware/HITL/audit/context while isolating sub-namespaces, `listTools()`, `onToolsChange()`, and `destroy()`.
-- **[hitl.ts](./src/core/hitl.ts)**: `requiresConfirmation()` (`'mutate_high' | 'all_mutations' | 'always' | 'never' | predicate`) and `createSessionConfirmHandler()` (caches approved decisions for the session without caching rejections).
-- **[signals.ts](./src/core/signals.ts)**: `combineSignals()` (uses `AbortSignal.any` with leak-free fallback), `createTimeoutSignal()`, `waitForTurn()` (FIFO serial queue with immediate abort wake-up), `isAbortError()`, and `getErrorMessage()`.
-- **[result.ts](./src/core/result.ts)**: `deriveAnnotations()` (auto-maps `riskLevel` to MCP/WebMCP hints), `isAgentToolResult()` (strict passthrough guard for multi-part `text`/`image`/`resource` results), `safeJsonStringify()` (`BigInt` & circular safe), and `formatToolOutput()`.
+- **[bridge.ts](./src/core/bridge.ts)**: `WebMcpBridge` and `BridgeOptions` — registration (`register`, all-or-nothing `registerMany`, origin-based collision detection, same-origin replacement that keeps running calls and per-name runtime state), native sync (`refresh`, `availability: 'hide'`), and the execution pipeline: admission (size, drop, queue cap, abort-previous) → serial turn → availability → schema + Standard Schema validation → frozen input snapshot → rate limit → guards → HITL (`confirmation`, `confirmPolicy`, `confirmationTimeoutMs`, `requestUserInteraction`) → timeout starts → frozen-context middleware → execute → output formatting/`outputSchema` → error redaction → audit (with `late` entries for detached executions). Also introspection (`listTools`, `getTool`, `has`), `onToolsChange`, `use`, `guard`, `scope`, `unregister`, and `destroy`.
+- **[scopedBridge.ts](./src/core/scopedBridge.ts)**: `ScopedWebMcpBridge` — child bridge created via `bridge.scope(subNamespace, options?)` with a `path`, scope-local `use()`/`guard()`, owner-checked `unregister()`/`destroy()`, and isolated `listTools()`/`onToolsChange()`.
+- **[hitl.ts](./src/core/hitl.ts)**: `requiresConfirmation()` (per-tool `confirmation.required` first, then `'mutate_high' | 'all_mutations' | 'always' | 'never' | predicate`), `getConfirmationMessage()`, and `createSessionConfirmHandler()` (approvals keyed by tool + arguments by default, `ttlMs`, shared concurrent prompts, never caches rejections).
+- **[errors.ts](./src/core/errors.ts)**: `ToolError` (agent-visible message + `code`) and `isToolError()`.
+- **[json.ts](./src/core/json.ts)**: `safeJsonStringify()` (BigInt, true cycles, `__proto__`), `toJsonSafe()`, `stableStringify()`, `cloneSnapshot()`, `deepFreeze()`.
+- **[signals.ts](./src/core/signals.ts)**: `combineSignals()` (uses `AbortSignal.any` with leak-free fallback), `raceWithSignal()`, `createTimeoutSignal()`, `waitForTurn()`, `throwIfAborted()`, `abortReasonToError()`, `isAbortError()`, and `getErrorMessage()`.
+- **[result.ts](./src/core/result.ts)**: `deriveAnnotations()` (auto-maps `riskLevel` to MCP/WebMCP hints), `isAgentToolResult()`, `formatToolOutput()` (always JSON-safe `structuredContent`), and `errorResult()`.
 
 ### Schema Validation & Tool Definition ([src/schema/](./src/schema/))
-- **[validator.ts](./src/schema/validator.ts)**: `validateAndSanitize()` — recursive JSON Schema validator & sanitizer supporting `integer`, `enum`, cloned `default` values, `minLength`/`maxLength`/`pattern`, `minimum`/`maximum`, `minItems`/`maxItems`, array `items`, nested objects, and prototype-pollution key filtering (`__proto__`, `constructor`, `prototype`).
-- **[defineTool.ts](./src/schema/defineTool.ts)**: `defineTool()` (zero-runtime helper inferring `TInput` from `const` JSON Schema or `StandardSchemaV1`), `InferJSONSchema`, and `formatStandardSchemaIssues()`.
+- **[validator.ts](./src/schema/validator.ts)**: `validateAndSanitize(args, schema, { unknownArguments })` — recursive validator & sanitizer: type arrays/`null`, `enum`, `const`, cloned `default`s, code-point `minLength`/`maxLength`, cached unicode `pattern`, `format`, `minimum`/`maximum`/`exclusive*`/`multipleOf`, `minItems`/`maxItems`/`uniqueItems`, `items`, nested objects, `additionalProperties` (boolean or schema), `anyOf`/`oneOf`/`allOf`, local `$ref`, depth limit, unknown-key rejection, and `__proto__` rejection at any depth. `assertValidSchema()` checks schemas at registration.
+- **[defineTool.ts](./src/schema/defineTool.ts)**: `defineTool()` (zero-runtime helper inferring `TInput` from `const` JSON Schema — including `const`, nullable and union types — or `StandardSchemaV1`), `resolveInputSchema()` (derives JSON Schema from Standard JSON Schema validators), `InferJSONSchema`, and `formatStandardSchemaIssues()`.
 
 ### Type Definitions ([src/types/](./src/types/))
 - **[index.ts](./src/types/index.ts)** — Barrel re-exporting [schema.ts](./src/types/schema.ts), [webmcp.ts](./src/types/webmcp.ts), and [bridge.ts](./src/types/bridge.ts).
@@ -66,15 +68,16 @@ This document serves as the canonical reference and behavioral guide for AI agen
 - **[testBridge.ts](./src/testing/testBridge.ts)**: `createTestBridge()` — isolated test harness capturing `auditLogs` and `confirmations`, with `autoConfirm`, `invoke()`, `reset()`, and `cleanup()`.
 
 ### Framework Adapters ([src/adapters/](./src/adapters/))
-- **[react.ts](./src/adapters/react.ts)**: `WebMcpProvider`, `WebMcpContext`, `useWebMcpBridge`, `useWebMcpTool`, `useWebMcpTools` (StrictMode-safe, stale-closure-free via refs).
+- **[shared.ts](./src/adapters/shared.ts)**: `toToolMetadataKey()`, `createLiveToolDefinition()` (callbacks always resolve to the latest definition) and `deferUnregister()` (lets same-tick re-registration replace a tool without aborting running calls).
+- **[react.ts](./src/adapters/react.ts)**: `WebMcpProvider`, `WebMcpContext`, `useWebMcpBridge`, `useWebMcpTool`, `useWebMcpTools` (StrictMode-safe, stale-closure-free via refs and live definitions).
 - **[angular.ts](./src/adapters/angular.ts)**: Pure functional DI (`WEBMCP_BRIDGE`, `provideWebMcpBridge`, `injectWebMcpBridge`, `registerWebMcpTool`, `registerWebMcpTools`) backed by `DestroyRef` — no decorators or `ng-packagr` required.
-- **[vue.ts](./src/adapters/vue.ts)**: `WEBMCP_BRIDGE_KEY`, `provideWebMcpBridge`, `useWebMcpBridge`, `useWebMcpTool`, `useWebMcpTools` backed by `watchEffect` and `onScopeDispose`.
+- **[vue.ts](./src/adapters/vue.ts)**: `WEBMCP_BRIDGE_KEY`, `provideWebMcpBridge`, `useWebMcpBridge`, `useWebMcpTool`, `useWebMcpTools` backed by `watch` (tracks only metadata) and `onScopeDispose` (synchronous unregister on dispose).
 - **[lit.ts](./src/adapters/lit.ts)**: `WebMcpController` implementing Lit's `ReactiveController` (type-only import, zero runtime dependency on `lit`).
 
 ### Examples, Playground & Tests
 - **[examples/cart-store.ts](./examples/cart-store.ts)**: Reference shopping cart example.
 - **[docs/](./docs/)**: Interactive GitHub Pages demo playground consuming the compiled library directly.
-- **[test/](./test/)**: Mirrored Vitest suites (`core/`, `schema/`, `testing/`, `adapters/`).
+- **[test/](./test/)**: Mirrored Vitest suites (`core/`, `schema/`, `testing/`, `adapters/`); `test/core/regressions.test.ts` pins every security/logic fix from 0.3.0.
 
 ---
 
@@ -84,8 +87,9 @@ This document serves as the canonical reference and behavioral guide for AI agen
 Before completing any code change, run and ensure **0 errors and 0 test failures**:
 
 ```bash
-pnpm run typecheck    # Strict TypeScript check across src/
-pnpm test             # Runs all Vitest suites under test/
+pnpm run typecheck      # Strict TypeScript check across src/, test/ and examples/
+pnpm test               # Runs all Vitest suites under test/
+pnpm run test:coverage  # Tests with V8 coverage thresholds (CI gate)
 pnpm run build        # Cleans dist/ and compiles library via tsconfig.build.json
 pnpm run package      # Full release check: typecheck + test + build + pnpm pack
 pnpm run build:pages  # Builds dist/ and assembles static GitHub Pages bundle in _site/
@@ -95,6 +99,7 @@ pnpm run build:pages  # Builds dist/ and assembles static GitHub Pages bundle in
 - **Explicit `.js` Extensions**: Always write `.js` on relative imports in `src/` and `test/`. Do not enable `rewriteRelativeImportExtensions` (TypeScript 7 leaves `.ts` unrewritten inside emitted `.d.ts` files).
 - **Observer Isolation**: User callbacks (`onAuditLog`, `onToolsChange`) must always run inside `try/catch` and report failures via `onError` so observer exceptions can never corrupt tool execution results or teardown loops.
 - **Abort Semantics**: Always abort internal `AbortController`s with `new DOMException('...', 'AbortError')` (or `'TimeoutError'`) so `signal.throwIfAborted()` is consistently classified as `'aborted'`.
-- **Keep React Adapter Metadata in Sync**: Whenever a new field is added to `AgentToolDefinition`, forward it in `useWebMcpTool` and `useWebMcpTools` in [src/adapters/react.ts](./src/adapters/react.ts) and include it in `metadataKey`.
+- **Keep Adapter Metadata in Sync**: Whenever a new data field is added to `AgentToolDefinition`, include it in `toToolMetadataKey()`; whenever a new callback field is added, proxy it to the latest definition in `createLiveToolDefinition()` ([src/adapters/shared.ts](./src/adapters/shared.ts)).
+- **Security Invariants**: The input passed to HITL, guards and middleware must stay frozen; only `ToolError` messages may reach the agent by default; unknown argument keys are rejected by default; a completed execution must never be reported as aborted; `'serial'`/`'drop'` locks are released only when the underlying execution settles.
 - **No Circular Runtime Imports**: Keep module dependencies acyclic (`types/` ← `schema/` & `core/{signals,result,hitl}` ← `core/scopedBridge` ← `core/bridge` ← `index.ts`, `testing/`, `adapters/`). Use `import type` across module boundaries wherever possible.
 - **Preserve Documentation & Public API**: Keep [README.md](./README.md) and this file updated whenever public APIs, exports, or directory structure change. Never break existing subpath exports (`@gilfink/webmcp-bridge`, `/react`, `/angular`, `/vue`, `/lit`, `/testing`).

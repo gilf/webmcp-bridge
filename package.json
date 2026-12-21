@@ -1,6 +1,6 @@
 {
   "name": "@gilfink/webmcp-bridge",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "WebMCP bridge for registering and executing browser Model Context Protocol tools with HITL confirmation and audit logging.",
   "license": "MIT",
   "author": "Gil Fink",
@@ -83,9 +83,10 @@
   },
   "scripts": {
     "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage",
     "build": "pnpm run clean && tsc -p tsconfig.build.json",
     "build:pages": "pnpm run build && node scripts/build-pages.mjs",
     "package": "pnpm run typecheck && pnpm test && pnpm run build && pnpm pack",
@@ -97,6 +98,7 @@
   "devDependencies": {
     "@angular/core": "^22.3.3",
     "@types/react": "^19.3.3",
+    "@vitest/coverage-v8": "5.1.2",
     "lit": "^3.3.3",
     "react": "^19.3.1",
     "rxjs": "^7.8.2",

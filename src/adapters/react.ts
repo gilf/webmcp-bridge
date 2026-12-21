@@ -8,6 +8,7 @@ import {
 } from 'react';
 import type { AgentToolDefinition, AnyAgentToolDefinition } from '../types/index.js';
 import type { WebMcpBridge } from '../core/bridge.js';
+import { createLiveToolDefinition, deferUnregister, toToolMetadataKey } from './shared.js';
 
 export type { AnyAgentToolDefinition };
 
@@ -41,6 +42,11 @@ export function useWebMcpBridge(override?: WebMcpBridge): WebMcpBridge {
   return bridge;
 }
 
+/**
+ * Registers a tool for the component's lifetime. Changing callbacks (execute,
+ * isAvailable, validator logic) never re-registers; metadata changes re-register
+ * without aborting calls that are already running.
+ */
 export function useWebMcpTool<TInput extends Record<string, unknown> = Record<string, unknown>>(
   def: AgentToolDefinition<TInput>,
   options: UseWebMcpToolOptions = {}
@@ -49,47 +55,23 @@ export function useWebMcpTool<TInput extends Record<string, unknown> = Record<st
   const enabled = options.enabled ?? true;
   const { signal } = options;
 
-  const latestRef = useRef(def);
+  const latestRef = useRef<AnyAgentToolDefinition>(def as AnyAgentToolDefinition);
   useEffect(() => {
-    latestRef.current = def;
+    latestRef.current = def as AnyAgentToolDefinition;
   });
 
-  const metadataKey = JSON.stringify([
-    def.name,
-    def.description,
-    def.riskLevel,
-    def.inputSchema,
-    def.annotations ?? null,
-    def.concurrency ?? null,
-    def.timeoutMs ?? null,
-    def.rateLimit ?? null,
-  ]);
-  const validator = def.validator;
+  const metadataKey = toToolMetadataKey(def as AnyAgentToolDefinition);
+  const derivedSchemaSource = def.inputSchema ? null : (def.validator ?? null);
 
   useEffect(() => {
     if (!enabled) {
       return;
     }
-
-    const current = latestRef.current;
-    return bridge.register<TInput>(
-      {
-        name: current.name,
-        description: current.description,
-        inputSchema: current.inputSchema,
-        riskLevel: current.riskLevel,
-        annotations: current.annotations,
-        concurrency: current.concurrency,
-        timeoutMs: current.timeoutMs,
-        rateLimit: current.rateLimit,
-        validator: current.validator,
-        isAvailable: () =>
-          latestRef.current.isAvailable ? latestRef.current.isAvailable() : true,
-        execute: (input, context) => latestRef.current.execute(input, context),
-      },
-      signal
+    const snapshot = latestRef.current;
+    return deferUnregister(
+      bridge.register(createLiveToolDefinition(snapshot, () => latestRef.current), signal)
     );
-  }, [bridge, enabled, signal, metadataKey, validator]);
+  }, [bridge, enabled, signal, metadataKey, derivedSchemaSource]);
 }
 
 export function useWebMcpTools(
@@ -105,48 +87,29 @@ export function useWebMcpTools(
     latestDefsRef.current = defs;
   });
 
-  const metadataKey = JSON.stringify(
-    defs.map((d) => [
-      d.name,
-      d.description,
-      d.riskLevel,
-      d.inputSchema,
-      d.annotations ?? null,
-      d.concurrency ?? null,
-      d.timeoutMs ?? null,
-      d.rateLimit ?? null,
-    ])
-  );
+  const metadataKey = JSON.stringify(defs.map(toToolMetadataKey));
+  const derivedSchemaSources = defs.map((d) => (d.inputSchema ? null : (d.validator ?? null)));
+  const derivedSchemaKey = useStableArray(derivedSchemaSources);
 
   useEffect(() => {
     if (!enabled) {
       return;
     }
+    const liveDefs = latestDefsRef.current.map((snapshot) =>
+      createLiveToolDefinition(snapshot, () =>
+        latestDefsRef.current.find((candidate) => candidate.name === snapshot.name)
+      )
+    );
+    return deferUnregister(bridge.registerMany(liveDefs, signal));
+  }, [bridge, enabled, signal, metadataKey, derivedSchemaKey]);
+}
 
-    const currentDefs = latestDefsRef.current;
-    const wrappedDefs: AnyAgentToolDefinition[] = currentDefs.map((def, index) => ({
-      name: def.name,
-      description: def.description,
-      inputSchema: def.inputSchema,
-      riskLevel: def.riskLevel,
-      annotations: def.annotations,
-      concurrency: def.concurrency,
-      timeoutMs: def.timeoutMs,
-      rateLimit: def.rateLimit,
-      validator: def.validator,
-      isAvailable: () => {
-        const latest = latestDefsRef.current[index];
-        return latest?.isAvailable ? latest.isAvailable() : true;
-      },
-      execute: (input, context) => {
-        const latest = latestDefsRef.current[index];
-        if (!latest) {
-          throw new Error(`Tool "${def.name}" is no longer registered.`);
-        }
-        return latest.execute(input, context);
-      },
-    }));
-
-    return bridge.registerMany(wrappedDefs, signal);
-  }, [bridge, enabled, signal, metadataKey]);
+function useStableArray<T>(values: readonly T[]): readonly T[] {
+  const ref = useRef(values);
+  const changed =
+    ref.current.length !== values.length || ref.current.some((value, idx) => value !== values[idx]);
+  if (changed) {
+    ref.current = values;
+  }
+  return ref.current;
 }
