@@ -29,29 +29,40 @@ type InferObjectFromProperties<
       }
     >;
 
-export type InferJSONSchemaProperty<T> = T extends { readonly enum: readonly (infer E)[] }
-  ? E
-  : T extends { readonly type: 'string' }
-    ? string
-    : T extends { readonly type: 'number' | 'integer' }
-      ? number
-      : T extends { readonly type: 'boolean' }
-        ? boolean
-        : T extends { readonly type: 'array'; readonly items: infer I }
-          ? Array<InferJSONSchemaProperty<I>>
-          : T extends { readonly type: 'array' }
-            ? unknown[]
-            : T extends {
-                  readonly type: 'object';
-                  readonly properties: infer P extends Record<string, unknown>;
-                }
+type InferByTypeName<TName, T> = TName extends 'string'
+  ? string
+  : TName extends 'number' | 'integer'
+    ? number
+    : TName extends 'boolean'
+      ? boolean
+      : TName extends 'null'
+        ? null
+        : TName extends 'array'
+          ? T extends { readonly items: infer I }
+            ? Array<InferJSONSchemaProperty<I>>
+            : unknown[]
+          : TName extends 'object'
+            ? T extends { readonly properties: infer P extends Record<string, unknown> }
               ? InferObjectFromProperties<
                   P,
                   T extends { readonly required: infer R } ? RequiredKeyUnion<R> : never
                 >
-              : T extends { readonly type: 'object' }
-                ? Record<string, unknown>
-                : unknown;
+              : Record<string, unknown>
+            : unknown;
+
+export type InferJSONSchemaProperty<T> = T extends { readonly const: infer C }
+  ? C
+  : T extends { readonly enum: readonly (infer E)[] }
+    ? E
+    : T extends { readonly anyOf: readonly (infer A)[] }
+      ? InferJSONSchemaProperty<A>
+      : T extends { readonly oneOf: readonly (infer A)[] }
+        ? InferJSONSchemaProperty<A>
+        : T extends { readonly type: infer TType }
+          ? TType extends readonly (infer U)[]
+            ? InferByTypeName<U, T>
+            : InferByTypeName<TType, T>
+          : unknown;
 
 export type InferJSONSchema<TSchema extends JSONSchema> = InferObjectFromProperties<
   TSchema['properties'],
@@ -61,7 +72,9 @@ export type InferJSONSchema<TSchema extends JSONSchema> = InferObjectFromPropert
 /**
  * Defines a WebMCP tool with automatic TypeScript input inference either from a
  * Standard Schema v1 `validator` (Zod, Valibot, ArkType, etc.) or directly from
- * `inputSchema` (including required keys, defaults, enums, arrays, and nested objects).
+ * `inputSchema` (required keys, defaults, enums, const, nullable types, unions,
+ * arrays, and nested objects). With a validator that implements Standard JSON
+ * Schema, `inputSchema` may be omitted and is derived automatically.
  */
 export function defineTool<TOutput extends Record<string, unknown>>(
   def: Omit<AgentToolDefinition<TOutput>, 'validator'> & {
@@ -77,9 +90,40 @@ export function defineTool(def: AnyAgentToolDefinition): AnyAgentToolDefinition 
   return def;
 }
 
-export function formatStandardSchemaIssues(
-  issues: ReadonlyArray<StandardSchemaV1Issue>
-): string {
+const JSON_SCHEMA_TARGETS = ['draft-2020-12', 'draft-07'] as const;
+
+/**
+ * Returns the tool's JSON Schema: the explicit `inputSchema`, or one derived from
+ * a Standard JSON Schema validator. Throws when neither is available.
+ */
+export function resolveInputSchema(def: AnyAgentToolDefinition): JSONSchema {
+  if (def.inputSchema) {
+    return def.inputSchema;
+  }
+  const converter = def.validator?.['~standard'].jsonSchema;
+  if (!converter) {
+    throw new Error(
+      `Tool "${def.name}" needs an inputSchema, or a validator that implements Standard JSON Schema (~standard.jsonSchema).`
+    );
+  }
+  let lastError: unknown;
+  for (const target of JSON_SCHEMA_TARGETS) {
+    try {
+      const { $schema: _ignored, ...schema } = converter.input({ target });
+      if (schema.type !== 'object') {
+        throw new Error('the validator must describe an object');
+      }
+      return { ...schema, properties: (schema.properties ?? {}) as JSONSchema['properties'] } as JSONSchema;
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  throw new Error(
+    `Tool "${def.name}": could not derive inputSchema from validator (${lastError instanceof Error ? lastError.message : String(lastError)}).`
+  );
+}
+
+export function formatStandardSchemaIssues(issues: ReadonlyArray<StandardSchemaV1Issue>): string {
   return issues
     .map((issue) => {
       if (!issue.path || issue.path.length === 0) {

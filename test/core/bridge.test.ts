@@ -252,7 +252,7 @@ describe('Timeouts, rate limiting, concurrency, middleware & HITL policies', () 
     expect(timedOut.content[0]?.type === 'text' ? timedOut.content[0].text : '').toMatch(
       /timed out after 30ms/
     );
-    expect(auditLogs.at(-1)?.status).toBe('aborted');
+    expect(auditLogs.at(-1)?.status).toBe('timeout');
 
     const ok = await invoke('hangs', { delayMs: 5 });
     expect(ok.isError).toBeUndefined();
@@ -290,7 +290,7 @@ describe('Timeouts, rate limiting, concurrency, middleware & HITL policies', () 
 
   it('supports configurable confirmPolicy and createSessionConfirmHandler', async () => {
     const rawConfirm = vi.fn(async () => true);
-    const sessionConfirm = createSessionConfirmHandler(rawConfirm);
+    const sessionConfirm = createSessionConfirmHandler(rawConfirm, { granularity: 'tool' });
 
     const { bridge, invoke, confirmations, cleanup } = createTestBridge({
       confirmPolicy: 'all_mutations',

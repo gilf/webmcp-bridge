@@ -1,4 +1,7 @@
 import type { AgentToolResult, ToolAnnotations, ToolRiskLevel } from '../types/index.js';
+import { safeJsonStringify, toJsonSafe } from './json.js';
+
+export { safeJsonStringify };
 
 export function deriveAnnotations(
   riskLevel: ToolRiskLevel,
@@ -82,54 +85,44 @@ export function isAgentToolResult(value: unknown): value is AgentToolResult {
   });
 }
 
-export function safeJsonStringify(value: unknown): string {
-  try {
-    return (
-      JSON.stringify(value, (_key, val: unknown) =>
-        typeof val === 'bigint' ? val.toString() : val
-      ) ?? ''
-    );
-  } catch {
-    const seen = new WeakSet<object>();
-    try {
-      return (
-        JSON.stringify(value, (_key, val: unknown) => {
-          if (typeof val === 'bigint') {
-            return val.toString();
-          }
-          if (typeof val === 'object' && val !== null) {
-            if (seen.has(val)) {
-              return '[Circular]';
-            }
-            seen.add(val);
-          }
-          return val;
-        }) ?? ''
-      );
-    } catch {
-      return String(value);
-    }
-  }
+function toStructuredContent(value: unknown): Record<string, unknown> | undefined {
+  const safe = toJsonSafe(value);
+  return typeof safe === 'object' && safe !== null && !Array.isArray(safe)
+    ? (safe as Record<string, unknown>)
+    : undefined;
 }
 
+/**
+ * Normalizes any `execute` return value into a JSON-serializable AgentToolResult:
+ * structuredContent is always plain JSON data (no BigInt, functions, class
+ * instances or live object references).
+ */
 export function formatToolOutput(output: unknown): AgentToolResult {
   if (isAgentToolResult(output)) {
-    return output;
+    const result: AgentToolResult = { content: toJsonSafe(output.content) as AgentToolResult['content'] };
+    if (output.isError !== undefined) {
+      result.isError = output.isError;
+    }
+    const structuredContent =
+      output.structuredContent !== undefined ? toStructuredContent(output.structuredContent) : undefined;
+    if (structuredContent) {
+      result.structuredContent = structuredContent;
+    }
+    return result;
   }
 
   const text =
-    typeof output === 'string'
-      ? output
-      : output === undefined
-        ? ''
-        : safeJsonStringify(output);
+    typeof output === 'string' ? output : output === undefined ? '' : safeJsonStringify(output);
   const structuredContent =
     typeof output === 'object' && output !== null && !Array.isArray(output)
-      ? (output as Record<string, unknown>)
+      ? toStructuredContent(output)
       : undefined;
 
-  return {
-    content: [{ type: 'text', text }],
-    structuredContent,
-  };
+  return structuredContent
+    ? { content: [{ type: 'text', text }], structuredContent }
+    : { content: [{ type: 'text', text }] };
+}
+
+export function errorResult(message: string): AgentToolResult {
+  return { isError: true, content: [{ type: 'text', text: message }] };
 }

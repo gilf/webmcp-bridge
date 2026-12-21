@@ -1,4 +1,5 @@
 import {
+  ToolError,
   WebMcpBridge,
   createSessionConfirmHandler,
   defineTool,
@@ -133,7 +134,7 @@ if (nativeSource) {
 // ---------------------------------------------------------------------------
 // 4. Accessible HITL Confirmation Modal
 // ---------------------------------------------------------------------------
-function promptHitlModal({ toolName, description, input, signal }) {
+function promptHitlModal({ toolName, description, message, input, signal }) {
   return new Promise((resolve) => {
     if (signal.aborted) {
       resolve(false);
@@ -141,7 +142,7 @@ function promptHitlModal({ toolName, description, input, signal }) {
     }
 
     el.hitlToolName.textContent = toolName;
-    el.hitlDescription.textContent = description;
+    el.hitlDescription.textContent = message ?? description;
     el.hitlInputJson.textContent = JSON.stringify(input, null, 2);
 
     let settled = false;
@@ -276,7 +277,7 @@ const cartTools = [
     execute: async ({ code }) => {
       const pct = PROMOS[code];
       if (!pct) {
-        throw new Error(`Unknown promo code "${code}". Try SAVE10, WEBMCP20, or AGENT25.`);
+        throw new ToolError(`Unknown promo code "${code}". Try SAVE10, WEBMCP20, or AGENT25.`);
       }
       store.promoCode = code;
       store.discountPct = pct;
@@ -290,6 +291,10 @@ const cartTools = [
     riskLevel: 'mutate_high',
     concurrency: 'drop',
     isAvailable: () => store.items.length > 0,
+    confirmation: {
+      message: ({ shippingMethod }) =>
+        `Place the order for $${computeTotals().total} with ${shippingMethod} shipping and charge the saved card?`,
+    },
     inputSchema: {
       type: 'object',
       properties: {
@@ -659,8 +664,11 @@ const bridge = new WebMcpBridge({
   namespace: 'acme_store',
   confirmPolicy: 'mutate_high',
   timeoutMs: 6000,
-  onConfirmRequired: createSessionConfirmHandler(async ({ toolName, description }) =>
-    window.confirm(\`Allow AI agent to run "\${toolName}" (\${description})?\`)
+  // Approvals are remembered per tool + arguments, for 10 minutes
+  onConfirmRequired: createSessionConfirmHandler(
+    async ({ toolName, message, description }) =>
+      window.confirm(message ?? \`Allow AI agent to run "\${toolName}" (\${description})?\`),
+    { ttlMs: 10 * 60_000 }
   ),
   onAuditLog: (entry) => console.debug('[WebMCP Audit]', entry),
 });

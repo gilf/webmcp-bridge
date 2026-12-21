@@ -27,9 +27,17 @@ describe('validateAndSanitize', () => {
       required: ['address'],
     };
 
+    expect(() =>
+      validateAndSanitize({ code: 'SAVE', extra: 123, address: { zip: '10001' } }, schema)
+    ).toThrow(/Unknown parameter\(s\) "extra"/);
+    expect(() =>
+      validateAndSanitize({ address: { zip: '10001', ignored: true } }, schema)
+    ).toThrow(/Unknown parameter\(s\) "address.ignored"/);
+
     const result1 = validateAndSanitize<Record<string, unknown>>(
       { code: 'SAVE', extra: 123, address: { zip: '10001', ignored: true } },
-      schema
+      schema,
+      { unknownArguments: 'strip' }
     );
     expect(result1).toEqual({
       code: 'SAVE',
@@ -82,11 +90,14 @@ describe('validateAndSanitize', () => {
     };
 
     expect(() => validateAndSanitize({ ghost: 'present' }, schema)).toThrow(
-      /Missing required parameter: "ghost"/
+      /Unknown parameter\(s\) "ghost"/
     );
+    expect(() =>
+      validateAndSanitize({ ghost: 'present' }, schema, { unknownArguments: 'strip' })
+    ).toThrow(/Missing required parameter: "ghost"/);
   });
 
-  it('strips prototype-pollution keys even when additionalProperties is true or nested object has no properties', () => {
+  it('rejects __proto__ keys at any depth and keeps constructor as an ordinary key', () => {
     const schema: JSONSchema = {
       type: 'object',
       properties: {
@@ -98,11 +109,20 @@ describe('validateAndSanitize', () => {
     const malicious = JSON.parse(
       '{"__proto__":{"polluted":true},"constructor":{"bad":1},"safe":42,"freeform":{"__proto__":{"x":1},"ok":true}}'
     );
-    const out = validateAndSanitize<Record<string, unknown>>(malicious, schema);
+    expect(() => validateAndSanitize(malicious, schema)).toThrow(/Forbidden parameter name "__proto__"/);
+    expect(() =>
+      validateAndSanitize(JSON.parse('{"freeform":{"__proto__":{"x":1},"ok":true}}'), schema)
+    ).toThrow(/Forbidden parameter name "freeform.__proto__"/);
+    expect(() =>
+      validateAndSanitize(JSON.parse('{"freeform":{"deep":[{"__proto__":{"x":1}}]}}'), schema)
+    ).toThrow(/Forbidden parameter name/);
 
+    const out = validateAndSanitize<Record<string, unknown>>(
+      JSON.parse('{"constructor":{"bad":1},"safe":42,"freeform":{"ok":true}}'),
+      schema
+    );
     expect(out.safe).toBe(42);
-    expect(Object.prototype.hasOwnProperty.call(out, '__proto__')).toBe(false);
-    expect(Object.prototype.hasOwnProperty.call(out, 'constructor')).toBe(false);
+    expect(out.constructor).toEqual({ bad: 1 });
     expect(out.freeform).toEqual({ ok: true });
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
   });

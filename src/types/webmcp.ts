@@ -24,15 +24,20 @@ export interface AgentToolResult {
   structuredContent?: Record<string, unknown>;
 }
 
+/** The agent-side client object the browser passes as the second `execute` argument. */
+export interface ModelContextClient {
+  signal?: AbortSignal;
+  /** WebMCP: pauses the agent while the page interacts with the user. */
+  requestUserInteraction?: <T>(callback: () => Promise<T>) => Promise<T>;
+}
+
 export interface NativeModelContextTool {
   name: string;
   description: string;
   inputSchema: JSONSchema;
+  outputSchema?: JSONSchema;
   annotations?: ToolAnnotations;
-  execute: (
-    args: Record<string, unknown>,
-    client?: { signal?: AbortSignal }
-  ) => Promise<AgentToolResult>;
+  execute: (args: Record<string, unknown>, client?: ModelContextClient) => Promise<AgentToolResult>;
 }
 
 export interface NativeRegisterOptions {

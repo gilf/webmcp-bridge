@@ -5,29 +5,32 @@ import type {
   RegisteredToolInfo,
   ScopedBridgeOptions,
   TargetSpec,
+  ToolGuard,
   ToolMiddleware,
   ToolsChangeListener,
 } from '../types/index.js';
 import type { WebMcpBridge } from './bridge.js';
 
 export class ScopedWebMcpBridge {
-  private readonly prefix: string;
+  public readonly path: readonly string[];
   private readonly ownedToolNames = new Set<string>();
+  private readonly disposers = new Set<() => void>();
 
   constructor(
     private readonly parent: WebMcpBridge,
-    subNamespace: string,
+    subNamespace: string | readonly string[],
     private readonly options: ScopedBridgeOptions = {}
   ) {
-    this.prefix = subNamespace ? `${subNamespace}_` : '';
+    const parts = typeof subNamespace === 'string' ? [subNamespace] : [...subNamespace];
+    this.path = parts.filter((part) => part !== '');
   }
 
   public scope(subNamespace: string, options: ScopedBridgeOptions = {}): ScopedWebMcpBridge {
-    const combinedSub = subNamespace ? `${this.prefix}${subNamespace}` : this.prefix.slice(0, -1);
-    return new ScopedWebMcpBridge(this.parent, combinedSub, {
+    return new ScopedWebMcpBridge(this.parent, [...this.path, subNamespace], {
       concurrency: options.concurrency ?? this.options.concurrency,
       timeoutMs: options.timeoutMs ?? this.options.timeoutMs,
       rateLimit: options.rateLimit ?? this.options.rateLimit,
+      maxQueueSize: options.maxQueueSize ?? this.options.maxQueueSize,
     });
   }
 
@@ -39,51 +42,70 @@ export class ScopedWebMcpBridge {
     return this.parent.isSupported();
   }
 
+  /** Middleware that only runs for tools registered in this scope (or its child scopes). */
   public use(middleware: ToolMiddleware): () => void {
-    return this.parent.use(middleware);
+    return this.track(
+      this.parent.use((ctx, next) =>
+        this.containsScopePath(ctx.scopePath) ? middleware(ctx, next) : next()
+      )
+    );
+  }
+
+  /** Guard that only runs for tools registered in this scope (or its child scopes). */
+  public guard(guard: ToolGuard): () => void {
+    return this.track(
+      this.parent.guard((ctx) => (this.containsScopePath(ctx.scopePath) ? guard(ctx) : undefined))
+    );
   }
 
   public onToolsChange(listener: ToolsChangeListener): () => void {
-    return this.parent.onToolsChange((event) => {
-      if (!this.isOwnedFullName(event.toolName)) {
-        return;
-      }
-      const scopedTools = this.listTools();
-      listener({
-        type: event.type,
-        toolName: event.toolName,
-        tools: scopedTools,
-      });
-    });
+    return this.track(
+      this.parent.onToolsChange((event) => {
+        if (!this.ownedToolNames.has(event.toolName)) {
+          return;
+        }
+        listener({
+          type: event.type,
+          toolName: event.toolName,
+          tools: this.listTools(),
+        });
+      })
+    );
   }
 
   public register<TInput extends Record<string, unknown>>(
     def: AgentToolDefinition<TInput>,
     externalSignal?: AbortSignal
   ): () => void {
-    const scopedRawName = `${this.prefix}${def.name}`;
-    const fullName = this.parent.getFullToolName(scopedRawName);
-
     if (externalSignal?.aborted) {
       return () => {};
     }
+    const fullName = this.parent.getFullToolName([...this.path, def.name].join('_'));
+    const scopedDef: AgentToolDefinition<TInput> = {
+      ...def,
+      concurrency: def.concurrency ?? this.options.concurrency,
+      timeoutMs: def.timeoutMs ?? this.options.timeoutMs,
+      rateLimit: def.rateLimit ?? this.options.rateLimit,
+      maxQueueSize: def.maxQueueSize ?? this.options.maxQueueSize,
+    };
 
     this.ownedToolNames.add(fullName);
-
-    const parentCleanup = this.parent.register<TInput>(
-      {
-        ...def,
-        name: scopedRawName,
-        concurrency: def.concurrency ?? this.options.concurrency,
-        timeoutMs: def.timeoutMs ?? this.options.timeoutMs,
-        rateLimit: def.rateLimit ?? this.options.rateLimit,
-      },
-      externalSignal
-    );
+    let parentCleanup: () => void;
+    try {
+      parentCleanup = this.parent.registerWithOrigin(scopedDef, externalSignal, {
+        scopePath: this.path,
+        owner: this,
+      });
+    } catch (err) {
+      if (!this.parent.isOwnedBy(fullName, this)) {
+        this.ownedToolNames.delete(fullName);
+      }
+      throw err;
+    }
 
     return () => {
       parentCleanup();
-      if (!this.parent.has(fullName)) {
+      if (!this.parent.isOwnedBy(fullName, this)) {
         this.ownedToolNames.delete(fullName);
       }
     };
@@ -93,22 +115,13 @@ export class ScopedWebMcpBridge {
     defs: ReadonlyArray<AnyAgentToolDefinition>,
     externalSignal?: AbortSignal
   ): () => void {
-    if (externalSignal?.aborted) {
-      return () => {};
-    }
-
-    const cleanups = defs.map((def) => this.register(def, externalSignal));
-    return () => {
-      for (const cleanup of cleanups) {
-        cleanup();
-      }
-    };
+    return this.parent.registerAll(defs, (def) => this.register(def, externalSignal), externalSignal);
   }
 
   public listTools(): RegisteredToolInfo[] {
     const results: RegisteredToolInfo[] = [];
     for (const fullName of Array.from(this.ownedToolNames)) {
-      const info = this.parent.getTool(fullName);
+      const info = this.parent.isOwnedBy(fullName, this) ? this.parent.getTool(fullName) : undefined;
       if (info) {
         results.push(info);
       } else {
@@ -120,14 +133,7 @@ export class ScopedWebMcpBridge {
 
   public getTool(name: string): RegisteredToolInfo | undefined {
     const resolved = this.resolveOwnedFullName(name);
-    if (!resolved) {
-      return undefined;
-    }
-    const info = this.parent.getTool(resolved);
-    if (!info) {
-      this.ownedToolNames.delete(resolved);
-    }
-    return info;
+    return resolved ? this.parent.getTool(resolved) : undefined;
   }
 
   public has(name: string): boolean {
@@ -137,34 +143,46 @@ export class ScopedWebMcpBridge {
   public unregister(name: string): void {
     const resolved = this.resolveOwnedFullName(name);
     if (resolved) {
-      this.parent.unregister(resolved);
+      this.parent.unregisterOwned(resolved, this);
       this.ownedToolNames.delete(resolved);
     }
   }
 
+  /** Unregisters this scope's tools and removes its middleware, guards and listeners. */
   public destroy(): void {
     for (const fullName of Array.from(this.ownedToolNames)) {
-      this.parent.unregister(fullName);
+      this.parent.unregisterOwned(fullName, this);
       this.ownedToolNames.delete(fullName);
     }
+    for (const dispose of Array.from(this.disposers)) {
+      dispose();
+    }
+    this.disposers.clear();
   }
 
-  private isOwnedFullName(fullName: string): boolean {
-    return this.ownedToolNames.has(fullName);
+  private track(dispose: () => void): () => void {
+    const tracked = () => {
+      this.disposers.delete(tracked);
+      dispose();
+    };
+    this.disposers.add(tracked);
+    return tracked;
+  }
+
+  private containsScopePath(scopePath: readonly string[]): boolean {
+    return (
+      scopePath.length >= this.path.length && this.path.every((part, idx) => scopePath[idx] === part)
+    );
   }
 
   private resolveOwnedFullName(name: string): string | undefined {
-    if (this.ownedToolNames.has(name)) {
-      return name;
-    }
-    const prefixed = this.parent.getFullToolName(`${this.prefix}${name}`);
-    if (this.ownedToolNames.has(prefixed)) {
-      return prefixed;
-    }
-    const directParent = this.parent.getFullToolName(name);
-    if (this.ownedToolNames.has(directParent)) {
-      return directParent;
-    }
-    return undefined;
+    const candidates = [
+      name,
+      this.parent.getFullToolName([...this.path, name].join('_')),
+      this.parent.getFullToolName(name),
+    ];
+    return candidates.find(
+      (candidate) => this.ownedToolNames.has(candidate) && this.parent.isOwnedBy(candidate, this)
+    );
   }
 }

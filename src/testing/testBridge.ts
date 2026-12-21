@@ -4,6 +4,7 @@ import type {
   AuditLogEntry,
   HitlConfirmationHandler,
   HitlConfirmationRequest,
+  ModelContextClient,
 } from '../types/index.js';
 import { createMockModelContext, type MockModelContext } from './mockModelContext.js';
 
@@ -23,7 +24,7 @@ export interface TestBridgeHarness {
   invoke(
     name: string,
     args?: unknown,
-    client?: { signal?: AbortSignal }
+    client?: ModelContextClient
   ): Promise<AgentToolResult>;
   reset(): void;
   cleanup(): void;

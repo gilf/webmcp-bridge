@@ -1,5 +1,22 @@
-export function isAbortError(err: unknown, signal: AbortSignal): boolean {
+export function abortReasonToError(signal: AbortSignal, fallback = 'Tool execution aborted'): Error {
+  const reason: unknown = signal.reason;
+  if (reason instanceof Error) {
+    return reason;
+  }
+  return new DOMException(
+    typeof reason === 'string' && reason.length > 0 ? reason : fallback,
+    'AbortError'
+  );
+}
+
+export function throwIfAborted(signal: AbortSignal): void {
   if (signal.aborted) {
+    throw abortReasonToError(signal);
+  }
+}
+
+export function isAbortError(err: unknown, signal?: AbortSignal): boolean {
+  if (signal?.aborted) {
     return true;
   }
   if (err instanceof DOMException && (err.name === 'AbortError' || err.name === 'TimeoutError')) {
@@ -8,65 +25,58 @@ export function isAbortError(err: unknown, signal: AbortSignal): boolean {
   return err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError');
 }
 
-export function getErrorMessage(err: unknown, signal: AbortSignal): string {
+export function getErrorMessage(err: unknown, signal?: AbortSignal): string {
   if (err instanceof Error) {
     return err.message;
   }
   if (typeof err === 'string' && err.length > 0) {
     return err;
   }
-  if (signal.aborted) {
-    if (signal.reason instanceof Error) {
-      return signal.reason.message;
-    }
-    if (typeof signal.reason === 'string' && signal.reason.length > 0) {
-      return signal.reason;
-    }
-    return 'Tool execution aborted';
+  if (signal?.aborted) {
+    return abortReasonToError(signal).message;
   }
   return 'Unknown execution error';
 }
 
-export function waitForTurn(prev: Promise<void>, signal: AbortSignal): Promise<void> {
+/** Settles with `promise`, or rejects as soon as `signal` aborts, whichever happens first. */
+export function raceWithSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   if (signal.aborted) {
-    return Promise.reject(
-      signal.reason instanceof Error
-        ? signal.reason
-        : new DOMException('Tool execution aborted', 'AbortError')
-    );
+    return Promise.reject(abortReasonToError(signal));
   }
-
-  return new Promise<void>((resolve, reject) => {
-    const onAbort = () => {
-      reject(
-        signal.reason instanceof Error
-          ? signal.reason
-          : new DOMException('Tool execution aborted', 'AbortError')
-      );
-    };
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(abortReasonToError(signal));
     signal.addEventListener('abort', onAbort, { once: true });
-    prev.then(
-      () => {
+    promise.then(
+      (value) => {
         signal.removeEventListener('abort', onAbort);
-        resolve();
+        resolve(value);
       },
-      () => {
+      (err: unknown) => {
         signal.removeEventListener('abort', onAbort);
-        resolve();
+        reject(err);
       }
     );
   });
 }
 
+/** Waits for `prev` to settle (either way), unless `signal` aborts first. */
+export function waitForTurn(prev: Promise<void>, signal: AbortSignal): Promise<void> {
+  return raceWithSignal(
+    prev.then(
+      () => undefined,
+      () => undefined
+    ),
+    signal
+  );
+}
+
 export function createTimeoutSignal(
   timeoutMs: number,
-  toolName: string
+  message: string
 ): { signal: AbortSignal; cleanup: () => void } {
   const controller = new AbortController();
   const timer = setTimeout(() => {
-    controller.abort(
-      new DOMException(`Tool "${toolName}" timed out after ${timeoutMs}ms`, 'TimeoutError')
-    );
+    controller.abort(new DOMException(message, 'TimeoutError'));
   }, timeoutMs);
 
   return {
@@ -75,16 +85,20 @@ export function createTimeoutSignal(
   };
 }
 
-export function combineSignals(signals: AbortSignal[]): {
+export function combineSignals(signals: ReadonlyArray<AbortSignal | undefined | null>): {
   signal: AbortSignal;
   cleanup: () => void;
 } {
+  const present = signals.filter((sig): sig is AbortSignal => sig !== undefined && sig !== null);
+  if (present.length === 1) {
+    return { signal: present[0] as AbortSignal, cleanup: () => {} };
+  }
   if (typeof AbortSignal.any === 'function') {
-    return { signal: AbortSignal.any(signals), cleanup: () => {} };
+    return { signal: AbortSignal.any(present), cleanup: () => {} };
   }
 
   const combined = new AbortController();
-  for (const sig of signals) {
+  for (const sig of present) {
     if (sig.aborted) {
       combined.abort(sig.reason);
       return { signal: combined.signal, cleanup: () => {} };
@@ -99,7 +113,7 @@ export function combineSignals(signals: AbortSignal[]): {
     listeners.length = 0;
   };
 
-  for (const sig of signals) {
+  for (const sig of present) {
     const handler = () => {
       cleanup();
       combined.abort(sig.reason);

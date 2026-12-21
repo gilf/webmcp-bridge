@@ -552,7 +552,10 @@ code {
 }
 
 .badge--low,
-.badge--rate_limited {
+.badge--rate_limited,
+.badge--dropped,
+.badge--invalid,
+.badge--unavailable {
   color: var(--amber);
   background: var(--amber-soft);
   border-color: rgba(251, 191, 36, 0.3);
@@ -560,13 +563,15 @@ code {
 
 .badge--high,
 .badge--error,
-.badge--rejected {
+.badge--rejected,
+.badge--blocked {
   color: var(--red);
   background: var(--red-soft);
   border-color: rgba(248, 113, 113, 0.3);
 }
 
-.badge--aborted {
+.badge--aborted,
+.badge--timeout {
   color: #c084fc;
   background: var(--violet-soft);
   border-color: rgba(168, 85, 247, 0.35);

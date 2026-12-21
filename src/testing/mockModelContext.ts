@@ -1,6 +1,7 @@
 import type {
   AgentToolResult,
   ModelContextAPI,
+  ModelContextClient,
   NativeModelContextTool,
   NativeRegisterOptions,
 } from '../types/index.js';
@@ -12,7 +13,7 @@ export interface MockModelContext extends ModelContextAPI {
   invoke(
     name: string,
     args?: unknown,
-    client?: { signal?: AbortSignal }
+    client?: ModelContextClient
   ): Promise<AgentToolResult>;
   clear(): void;
   /**
@@ -93,7 +94,7 @@ export function createMockModelContext(): MockModelContext {
     async invoke(
       name: string,
       args?: unknown,
-      client?: { signal?: AbortSignal }
+      client?: ModelContextClient
     ): Promise<AgentToolResult> {
       const entry = tools.get(name);
       if (!entry) {
